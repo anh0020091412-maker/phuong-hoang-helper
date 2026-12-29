@@ -25,6 +25,10 @@ import android.widget.Toast
 
 class OverlayService : Service() {
 
+    companion object {
+        var onShowTapMarker: ((Float, Float) -> Unit)? = null
+    }
+
     private lateinit var wm: WindowManager
     private var rootView: LinearLayout? = null
     private var fabView: FrameLayout? = null
@@ -32,6 +36,10 @@ class OverlayService : Service() {
     private var fabDot: View? = null
     private var quickRunBtn: TextView? = null
     private var quickPaintBtn: TextView? = null
+    private var quickDumpBtn: TextView? = null
+    private var tapMarkerView: View? = null
+    private val markerHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var hideMarkerRunnable: Runnable? = null
     private var expandedPanel: LinearLayout? = null
     private var titleView: TextView? = null
     private var statusText: TextView? = null
@@ -61,6 +69,9 @@ class OverlayService : Service() {
                 refreshButtons()
             }
         }
+        onShowTapMarker = { x, y ->
+            markerHandler.post { showTapMarker(x, y) }
+        }
     }
 
     private fun overlayType(): Int =
@@ -71,9 +82,9 @@ class OverlayService : Service() {
     private fun dp(v: Int): Int = (resources.displayMetrics.density * v).toInt()
 
     private fun appVersion(): String = try {
-        packageManager.getPackageInfo(packageName, 0).versionName ?: "2.5"
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "2.6"
     } catch (_: Exception) {
-        "2.5"
+        "2.6"
     }
 
     private fun startForegroundNotification() {
@@ -161,15 +172,15 @@ class OverlayService : Service() {
 
         val qPaint = TextView(this).apply {
             text = "🖌 Vẽ"
-            textSize = 11f
+            textSize = 10.5f
             paint.isFakeBoldText = true
             setTextColor(Color.parseColor("#E6F0FF"))
             background = roundedBg("#1E3A5F", "#60A5FA", dp(16).toFloat(), 1)
-            setPadding(dp(9), dp(6), dp(9), dp(6))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { leftMargin = dp(4); rightMargin = dp(5) }
+            ).apply { leftMargin = dp(4) }
             setOnClickListener {
                 val svc = GameAccessibilityService.instance
                 if (svc == null) {
@@ -180,6 +191,28 @@ class OverlayService : Service() {
             }
         }
         quickPaintBtn = qPaint
+
+        val qDump = TextView(this).apply {
+            text = "🔍 Quét"
+            textSize = 10.5f
+            paint.isFakeBoldText = true
+            setTextColor(Color.parseColor("#FEF3C7"))
+            background = roundedBg("#4A2F10", "#F59E0B", dp(16).toFloat(), 1)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { leftMargin = dp(4); rightMargin = dp(5) }
+            setOnClickListener {
+                val svc = GameAccessibilityService.instance
+                if (svc == null) {
+                    Toast.makeText(this@OverlayService, "⚠ Chưa bật Dịch vụ Trợ năng!", Toast.LENGTH_SHORT).show()
+                } else {
+                    svc.dumpScreenNodesToClipboard()
+                }
+            }
+        }
+        quickDumpBtn = qDump
 
         val fab = FrameLayout(this).apply {
             val size = dp(44)
@@ -228,6 +261,7 @@ class OverlayService : Service() {
 
         barWrap.addView(qRun)
         barWrap.addView(qPaint)
+        barWrap.addView(qDump)
         barWrap.addView(fab)
         fabBar = barWrap
 
@@ -787,8 +821,54 @@ class OverlayService : Service() {
         pinBtn?.text = pinLabel()
     }
 
+    private fun showTapMarker(x: Float, y: Float) {
+        try {
+            val size = dp(26)
+            val half = size / 2
+            val mp = WindowManager.LayoutParams(
+                size,
+                size,
+                overlayType(),
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                this.x = (x - half).toInt()
+                this.y = (y - half).toInt()
+            }
+            val existing = tapMarkerView
+            if (existing != null) {
+                wm.updateViewLayout(existing, mp)
+                existing.visibility = View.VISIBLE
+            } else {
+                val dot = View(this).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(Color.parseColor("#44EF4444"))
+                        setStroke(dp(3), Color.parseColor("#FFE082"))
+                    }
+                }
+                tapMarkerView = dot
+                wm.addView(dot, mp)
+            }
+            hideMarkerRunnable?.let { markerHandler.removeCallbacks(it) }
+            val r = Runnable {
+                tapMarkerView?.visibility = View.GONE
+            }
+            hideMarkerRunnable = r
+            markerHandler.postDelayed(r, 420L)
+        } catch (_: Exception) {}
+    }
+
     override fun onDestroy() {
         GameAccessibilityService.onStatusUpdate = null
+        onShowTapMarker = null
+        hideMarkerRunnable?.let { markerHandler.removeCallbacks(it) }
+        tapMarkerView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        tapMarkerView = null
         removePinOverlay()
         rootView?.let { wm.removeView(it) }
         rootView = null
