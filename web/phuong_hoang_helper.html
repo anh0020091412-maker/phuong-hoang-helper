@@ -24,13 +24,13 @@
     <header class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
       <div class="space-y-1">
         <div class="inline-flex items-center gap-2 text-xs font-medium px-2.5 py-1 rounded-full bg-[var(--secondary)] text-[var(--secondary-foreground)]">
-          <span>Auto Roll v2.4.1</span>
+          <span>Auto Roll v2.5.0</span>
           <span>·</span>
-          <span>Chơi chuẩn · Tự roll T1–T6</span>
+          <span>Chơi chuẩn · Tự roll T1–T6+</span>
         </div>
-        <h1 class="text-xl sm:text-2xl font-bold tracking-tight">Phượng Hoàng Trùng Sinh — Auto Roll T1–T6</h1>
+        <h1 class="text-xl sm:text-2xl font-bold tracking-tight">Phượng Hoàng Trùng Sinh — Auto Roll T1–T6+</h1>
         <p class="text-sm text-[var(--muted-foreground)]">
-          T1–T6: sự kiện có <strong>%</strong> tự chọn tỉ lệ cao nhất (không có % thì bỏ qua), đến <strong>T6</strong> tự phối đồ thi Hoa khôi. <strong>Được sủng</strong> mới báo chuông gọi bạn — <strong>không được sủng</strong> có nút <strong>Tự hủy (về 0)</strong> để reset kiếp mới.
+          Tự chỉnh <strong>Năm/Tháng đích</strong>, <strong>dàn đều 7 tiêu chí</strong>, hết bạc tự skip Y quan, <strong>tự vẽ tranh 10/10 đề</strong>, tự <strong>Đánh đàn</strong> &amp; <strong>Caro 11×11</strong>, bỏ qua rương đồ, báo chuông <strong>Câu cá / Yêu phi / Bạch nguyệt quang</strong>, và chế độ <strong>Buông xuôi</strong> chọn % thấp nhất.
         </p>
       </div>
       <div class="flex flex-wrap gap-2 shrink-0">
@@ -49,7 +49,7 @@
     <!-- Tabs -->
     <nav class="flex gap-2 overflow-x-auto pb-1 whitespace-nowrap" role="tablist">
       <button class="tab-btn active px-4 py-2 rounded-xl text-sm font-medium border border-[var(--border)] bg-[var(--card)] transition cursor-pointer" data-tab="overview">
-        1. Lộ trình T1–T6
+        1. Lộ trình T1–T6+
       </button>
       <button class="tab-btn px-4 py-2 rounded-xl text-sm font-medium border border-[var(--border)] bg-[var(--card)] transition cursor-pointer" data-tab="events">
         2. Cẩm nang sự kiện
@@ -66,24 +66,24 @@
     <section id="tab-overview" class="tab-panel space-y-4">
       <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-2">
-          <div class="text-xs font-semibold uppercase tracking-wide text-[var(--muted-foreground)]">Quy tắc 1 · Sự kiện T1–T6</div>
-          <h2 class="text-base font-bold">Chọn % cao nhất · Bỏ qua không %</h2>
+          <div class="text-xs font-semibold uppercase tracking-wide text-[var(--muted-foreground)]">Quy tắc 1 · Sự kiện &amp; Minigame</div>
+          <h2 class="text-base font-bold">Chọn % cao · Vẽ / Đàn / Caro</h2>
           <p class="text-sm text-[var(--muted-foreground)]">
-            Khi gặp biến cố (<code>data-action="choose"</code>), trợ lý đọc dòng <code>Thuận lợi XX%</code> để bấm nút có <strong>tỉ lệ cao nhất</strong>. Nếu không có tỉ lệ <code>%</code> → tự bỏ qua (hoặc dừng nếu bạn tắt tùy chọn).
+            Biến cố có <code>%</code> tự chọn tỉ lệ cao nhất (không có % tự bỏ qua); tự vẽ tranh <strong>10/10 đề</strong>, tự đánh đàn (Guqin), tự chơi <strong>Caro 11×11</strong>, bỏ qua rương/quà (<code>accept-rewards</code>), báo chuông <strong>Câu cá</strong>.
           </p>
         </div>
         <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-2">
-          <div class="text-xs font-semibold uppercase tracking-wide text-[var(--muted-foreground)]">Quy tắc 2 · Rèn luyện &amp; HP</div>
-          <h2 class="text-base font-bold">Tăng dàn đều · HP &lt; 40 → Y quan</h2>
+          <div class="text-xs font-semibold uppercase tracking-wide text-[var(--muted-foreground)]">Quy tắc 2 · 7 tiêu chí &amp; HP</div>
+          <h2 class="text-base font-bold">Dàn đều 7 tiêu chí · Hết bạc tự skip</h2>
           <p class="text-sm text-[var(--muted-foreground)]">
-            Mỗi tháng có <strong>5 thể lực</strong>. Khi Sức khỏe &lt; <strong>40</strong> → ưu tiên <code>Y quan</code>. Ngược lại luôn chọn chỉ số thấp nhất trong 4 chỉ số (<strong>Dung mạo, Trí tuệ, Tài nghệ, Hoạt ngôn</strong>).
+            Mỗi tháng <strong>5 thể lực</strong>. Khi Sức khỏe &lt; <strong>40</strong> → ưu tiên <code>Y quan</code> (hết bạc tự bỏ qua). Còn lại luôn chọn chỉ số thấp nhất trong <strong>7 tiêu chí</strong> (Dung mạo, Trí tuệ, Tài nghệ, Hoạt ngôn, Công trạng, Uy danh, Ân điển).
           </p>
         </div>
         <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-2">
-          <div class="text-xs font-semibold uppercase tracking-wide text-[var(--muted-foreground)]">Quy tắc 3 · Kết quả T6</div>
-          <h2 class="text-base font-bold">Tự phối đồ · Được sủng mới báo</h2>
+          <div class="text-xs font-semibold uppercase tracking-wide text-[var(--muted-foreground)]">Quy tắc 3 · Hoa khôi &amp; Buông xuôi</div>
+          <h2 class="text-base font-bold">Tự phối đồ · Buông xuôi (% thấp)</h2>
           <p class="text-sm text-[var(--muted-foreground)]">
-            T6 tự thử đồ cho đến khi đủ điều kiện (<code>Tham gia</code>), tự bấm <code>Skip Miễn phí</code>. Thấy <strong>Thị tẩm / Rương Ngọc / Yêu phi</strong> → gọi bạn. Thấy <strong>Khép lại lễ hội</strong> → hiện nút đỏ <strong>Tự hủy (về 0)</strong>.
+            T6 tự bấm <code>Tham gia lễ hội</code>, phối đồ, <code>Nghe tiếp</code>/<code>Bỏ qua miễn phí</code>. Thấy <strong>Thị tẩm / Yêu phi / Bạch nguyệt quang</strong> → báo chuông. Trượt sủng → bật <strong>Buông xuôi</strong> chọn % thấp nhất cho tự về 0 HP.
           </p>
         </div>
       </div>
@@ -109,25 +109,25 @@
                 <td class="py-2.5 pr-3 font-medium">Dung mạo</td>
                 <td class="py-2.5 pr-3">Lễ nghi (1 thể lực)</td>
                 <td class="py-2.5 pr-3"><code class="text-xs px-1.5 py-0.5 rounded bg-[var(--secondary)]">data-action="activity" data-id="etiquette"</code></td>
-                <td class="py-2.5 text-xs font-medium text-[var(--primary)]">Mặc định (nhóm 4 chính)</td>
+                <td class="py-2.5 text-xs font-medium text-[var(--primary)]">Mặc định (7 tiêu chí)</td>
               </tr>
               <tr>
                 <td class="py-2.5 pr-3 font-medium">Trí tuệ</td>
                 <td class="py-2.5 pr-3">Đọc sách (1 thể lực)</td>
                 <td class="py-2.5 pr-3"><code class="text-xs px-1.5 py-0.5 rounded bg-[var(--secondary)]">data-action="activity" data-id="study"</code></td>
-                <td class="py-2.5 text-xs font-medium text-[var(--primary)]">Mặc định (nhóm 4 chính)</td>
+                <td class="py-2.5 text-xs font-medium text-[var(--primary)]">Mặc định (7 tiêu chí)</td>
               </tr>
               <tr>
                 <td class="py-2.5 pr-3 font-medium">Tài nghệ</td>
                 <td class="py-2.5 pr-3">Tài nghệ (1 thể lực)</td>
                 <td class="py-2.5 pr-3"><code class="text-xs px-1.5 py-0.5 rounded bg-[var(--secondary)]">data-action="activity" data-id="art"</code></td>
-                <td class="py-2.5 text-xs font-medium text-[var(--primary)]">Mặc định (nhóm 4 chính)</td>
+                <td class="py-2.5 text-xs font-medium text-[var(--primary)]">Mặc định (7 tiêu chí)</td>
               </tr>
               <tr>
                 <td class="py-2.5 pr-3 font-medium">Hoạt ngôn</td>
                 <td class="py-2.5 pr-3">Đối đáp (1 thể lực)</td>
                 <td class="py-2.5 pr-3"><code class="text-xs px-1.5 py-0.5 rounded bg-[var(--secondary)]">data-action="activity" data-id="rest"</code></td>
-                <td class="py-2.5 text-xs font-medium text-[var(--primary)]">Mặc định (nhóm 4 chính)</td>
+                <td class="py-2.5 text-xs font-medium text-[var(--primary)]">Mặc định (7 tiêu chí)</td>
               </tr>
               <tr>
                 <td class="py-2.5 pr-3 font-medium">Sức khỏe</td>
@@ -139,19 +139,19 @@
                 <td class="py-2.5 pr-3 font-medium">Công trạng</td>
                 <td class="py-2.5 pr-3">Nhận việc (1 thể lực)</td>
                 <td class="py-2.5 pr-3"><code class="text-xs px-1.5 py-0.5 rounded bg-[var(--secondary)]">data-action="activity" data-id="duty"</code></td>
-                <td class="py-2.5 text-xs text-[var(--muted-foreground)]">Tùy chọn mở rộng</td>
+                <td class="py-2.5 text-xs text-[var(--muted-foreground)]">Mặc định (7 tiêu chí)</td>
               </tr>
               <tr>
                 <td class="py-2.5 pr-3 font-medium">Uy danh</td>
                 <td class="py-2.5 pr-3">Lập danh (1 thể lực)</td>
                 <td class="py-2.5 pr-3"><code class="text-xs px-1.5 py-0.5 rounded bg-[var(--secondary)]">data-action="activity" data-id="reputation"</code></td>
-                <td class="py-2.5 text-xs text-[var(--muted-foreground)]">Tùy chọn mở rộng</td>
+                <td class="py-2.5 text-xs text-[var(--muted-foreground)]">Mặc định (7 tiêu chí)</td>
               </tr>
               <tr>
                 <td class="py-2.5 pr-3 font-medium">Ân điển</td>
                 <td class="py-2.5 pr-3">Dâng công (1 thể lực)</td>
                 <td class="py-2.5 pr-3"><code class="text-xs px-1.5 py-0.5 rounded bg-[var(--secondary)]">data-action="activity" data-id="offer"</code></td>
-                <td class="py-2.5 text-xs text-[var(--muted-foreground)]">Tùy chọn mở rộng</td>
+                <td class="py-2.5 text-xs text-[var(--muted-foreground)]">Mặc định (7 tiêu chí)</td>
               </tr>
             </tbody>
           </table>
@@ -311,8 +311,8 @@
   <script type="text/plain" id="userscript-source">// ==UserScript==
 // @name         Phượng Hoàng Trùng Sinh — Auto Roll T1–T6+ (Đàn / XO / Vẽ / Buông xuôi)
 // @namespace    https://trungsinhgame.com/
-// @version      2.4.1
-// @description  Auto T1–T6+: dàn đều cả 7 tiêu chí, hết bạc tự skip Y quan, tùy chỉnh Năm/Tháng đích, tự vẽ tranh 10/10 đề, tự đánh đàn (Guqin), tự chơi XO (Caro 11x11), bỏ qua rương đồ, báo chuông khi Câu cá; SK chọn % cao nhất (hoặc % thấp nhất ở chế độ Buông xuôi), T6 tự phối đồ Hoa khôi.
+// @version      2.5.0
+// @description  Auto T1–T6+: dàn đều 7 tiêu chí, hết bạc tự skip Y quan, chỉnh Năm/Tháng đích, tự vẽ tranh 10/10 đề, tự đánh đàn (Guqin), tự chơi XO (Caro 11x11), bỏ qua rương/quà/accept-rewards, báo chuông Câu cá / Yêu phi / Bạch nguyệt quang / gặp Hoàng đế, T6 tự phối đồ (cả fashion-accept/praise/skip-confirm), Buông xuôi chọn % thấp nhất.
 // @author       Phuong Hoang Helper
 // @match        https://trungsinhgame.com/*
 // @grant        none
@@ -426,11 +426,14 @@
   }
 
   function readStamina() {
-    const wrap = document.querySelector('.stamina [aria-label]');
+    const wrap = document.querySelector('.quick-stamina[aria-label], .stamina [aria-label]');
     if (wrap) {
       const m = (wrap.getAttribute('aria-label') || '').match(/(\d+)\s*trên\s*(\d+)/i);
       if (m) return { cur: parseInt(m[1], 10), max: parseInt(m[2], 10) };
     }
+    const quickText = document.querySelector('.quick-stamina b, .quick-stamina')?.textContent || '';
+    const mq = quickText.match(/(\d+)\s*\/\s*(\d+)/);
+    if (mq) return { cur: parseInt(mq[1], 10), max: parseInt(mq[2], 10) };
     const filled = document.querySelectorAll('.stamina i.filled').length;
     const total = document.querySelectorAll('.stamina i').length;
     return total > 0 ? { cur: filled, max: total } : null;
@@ -539,12 +542,12 @@
   }
 
   // ===== TỰ CHƠI ĐÁNH ĐÀN (GUQIN) =====
-  function firePointerOnEl(el, type) {
+  function firePointerOnEl(el, type, pointerId = 1) {
     const r = el.getBoundingClientRect();
     const evt = new PointerEvent(type, {
       bubbles: true,
       cancelable: true,
-      pointerId: 1,
+      pointerId,
       pointerType: 'mouse',
       button: 0,
       buttons: type === 'pointerup' ? 0 : 1,
@@ -557,16 +560,39 @@
   function ensureGuqinLoop() {
     if (guqinRaf) return;
     addLog('🎵 Bắt đầu tự đánh đàn (Guqin)...', 'win');
+    let patchedStage = null;
+    let origCap = null;
+    let origRel = null;
+    const restoreStage = () => {
+      if (patchedStage) {
+        if (origCap) patchedStage.setPointerCapture = origCap;
+        if (origRel) patchedStage.releasePointerCapture = origRel;
+        patchedStage = null; origCap = null; origRel = null;
+      }
+    };
     const tick = () => {
       const stage = document.querySelector('.qin-stage');
       if (!stage || !isVisible(stage)) {
+        restoreStage();
         stopGuqinLoop();
         if (running) scheduleNext(350);
         return;
       }
-      // Nếu có nút nhận kết quả
+      if (patchedStage !== stage) {
+        restoreStage();
+        patchedStage = stage;
+        origCap = stage.setPointerCapture;
+        origRel = stage.releasePointerCapture;
+        stage.setPointerCapture = () => {};
+        stage.releasePointerCapture = () => {};
+      }
       const finishBtn = findBtn('guqin-finish');
       if (finishBtn) {
+        for (const heldId of Array.from(guqinHeld)) {
+          firePointerOnEl(stage, 'pointerup', Number(heldId) + 10);
+          guqinHeld.delete(heldId);
+        }
+        restoreStage();
         stopGuqinLoop();
         addLog('🎵 Đánh đàn xong → Nhận kết quả!', 'win');
         finishBtn.click();
@@ -585,19 +611,21 @@
         const isHold = noteEl.classList.contains('hold-note');
         const onBeat = noteEl.classList.contains('on-beat');
         if (onBeat && !guqinTapped.has(id) && !guqinHeld.has(id)) {
+          const pid = Number(id) + 10;
           if (isHold) {
             guqinHeld.add(id);
-            firePointerOnEl(noteEl, 'pointerdown');
+            firePointerOnEl(noteEl, 'pointerdown', pid);
           } else {
             guqinTapped.add(id);
-            firePointerOnEl(noteEl, 'pointerdown');
-            firePointerOnEl(noteEl, 'pointerup');
+            firePointerOnEl(noteEl, 'pointerdown', pid);
+            firePointerOnEl(stage, 'pointerup', pid);
           }
         }
       });
-      // Nhả những nốt hold đã biến mất khỏi màn
+      // Nhả những nốt hold đã hoàn thành / biến mất khỏi màn
       for (const heldId of Array.from(guqinHeld)) {
         if (!activeIds.has(heldId)) {
+          firePointerOnEl(stage, 'pointerup', Number(heldId) + 10);
           guqinHeld.delete(heldId);
         }
       }
@@ -1219,10 +1247,10 @@
       .log-item.month { color: #93c5fd; }
       .hidden { display: none !important; }
     </style>
-    <button class="fab hidden" id="fab"><span class="dot"></span><span id="fabText">Auto v2.4</span></button>
+    <button class="fab hidden" id="fab"><span class="dot"></span><span id="fabText">Auto v2.5</span></button>
     <div class="panel" id="panel">
       <div class="hd">
-        <strong>Phượng Hoàng · v2.4 Đầy đủ</strong>
+        <strong>Phượng Hoàng · v2.5 Đầy đủ</strong>
         <div style="display:flex;gap:5px;">
           <button class="icon-btn" id="btnCollapse" title="Thu gọn">–</button>
           <button class="icon-btn" id="btnHide" title="Ẩn">×</button>
@@ -1277,7 +1305,7 @@
     $('fab').classList.toggle('hidden', !cfg.collapsed);
     $('panel').classList.toggle('hidden', cfg.collapsed);
     $('fab').classList.toggle('on', running);
-    $('fabText').textContent = cfg.giveUpMode && running ? '💀 Buông xuôi…' : running ? 'Đang auto…' : 'Auto v2.4';
+    $('fabText').textContent = cfg.giveUpMode && running ? '💀 Buông xuôi…' : running ? 'Đang auto…' : 'Auto v2.5';
 
     const btn = $('btnToggle');
     btn.textContent = running ? '⏸ Tạm dừng' : '▶ Chạy Auto';
