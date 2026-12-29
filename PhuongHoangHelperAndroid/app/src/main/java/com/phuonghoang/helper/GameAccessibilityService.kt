@@ -2,6 +2,10 @@ package com.phuonghoang.helper
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.graphics.Path
 import android.graphics.PathMeasure
@@ -41,6 +45,10 @@ class GameAccessibilityService : AccessibilityService() {
     private var activityClicksSinceMonth: Int = 0
     private var lastStepSignature: String = ""
     private var stuckHits: Int = 0
+    private var fishingLoopActive: Boolean = false
+    private var lastFishTapMs: Long = 0L
+    private var fishReelX: Float = -1f
+    private var fishReelY: Float = -1f
 
     private fun resetDressState() {
         triedRobes.clear()
@@ -65,15 +73,44 @@ class GameAccessibilityService : AccessibilityService() {
         StatMap("favor", "ân điển", "Dâng công"),
     )
 
+    private val fishRunnable = object : Runnable {
+        override fun run() {
+            if (!isRunning || !fishingLoopActive || !HelperPrefs.autoFish) {
+                fishingLoopActive = false
+                return
+            }
+            try {
+                val root = rootInActiveWindow
+                if (root != null) {
+                    val nodes = collectNodes(root)
+                    if (!tryAutoFishTick(nodes)) {
+                        fishingLoopActive = false
+                        handler.postDelayed(loopRunnable, 220L)
+                        return
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            if (isRunning && fishingLoopActive) {
+                handler.postDelayed(this, 36L)
+            }
+        }
+    }
+
+    private fun stopFishLoop() {
+        fishingLoopActive = false
+        handler.removeCallbacks(fishRunnable)
+    }
+
     private val loopRunnable = object : Runnable {
         override fun run() {
-            if (!isRunning) return
+            if (!isRunning || fishingLoopActive) return
             try {
                 step()
             } catch (e: Exception) {
                 emit("Lỗi tạm thời: ${e.message}")
             }
-            if (isRunning) {
+            if (isRunning && !fishingLoopActive) {
                 handler.postDelayed(this, HelperPrefs.delayMs.coerceAtLeast(250L))
             }
         }
@@ -83,7 +120,7 @@ class GameAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         HelperPrefs.load(this)
         instance = this
-        emit("Đã kết nối Trợ năng (v2.2).")
+        emit("Đã kết nối Trợ năng (v2.3).")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -104,19 +141,21 @@ class GameAccessibilityService : AccessibilityService() {
     fun startAuto() {
         HelperPrefs.load(this)
         isRunning = true
+        stopFishLoop()
         resetDressState()
         lastTotalMonthSeen = -1
         monthClicksInRow = 0
         activityClicksSinceMonth = 0
         lastStepSignature = ""
         stuckHits = 0
-        emit(if (HelperPrefs.giveUpMode) "💀 Đang Buông xuôi..." else "▶ Đang chạy Auto v2.2...")
+        emit(if (HelperPrefs.giveUpMode) "💀 Đang Buông xuôi..." else "▶ Đang chạy Auto v2.3...")
         handler.removeCallbacks(loopRunnable)
         handler.post(loopRunnable)
     }
 
     fun stopAuto(reason: String = "⏸ Đã tạm dừng.") {
         isRunning = false
+        stopFishLoop()
         handler.removeCallbacks(loopRunnable)
         emit(reason)
     }
@@ -125,22 +164,75 @@ class GameAccessibilityService : AccessibilityService() {
         onStatusUpdate?.invoke(msg)
     }
 
-    private fun alertUser(msg: String) {
+    private fun postAlertNotification(msg: String) {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val chId = "ph_alert_channel"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = NotificationChannel(chId, "Báo sự kiện Phượng Hoàng", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Réo báo Du hồ, Thị tẩm, Yêu phi, Bạch nguyệt quang và sự kiện quan trọng."
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0, 320, 140, 320, 140, 460)
+                }
+                nm.createNotificationChannel(ch)
+            }
+            val launchIntent = packageManager.getLaunchIntentForPackage(HelperPrefs.targetPackage)
+                ?: packageManager.getLaunchIntentForPackage(packageName)
+            val pi = if (launchIntent != null) {
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+                PendingIntent.getActivity(this, 202, launchIntent, flags)
+            } else null
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, chId)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+            }
+            builder.setContentTitle("🔔 Phượng Hoàng Trợ Lý — Sự kiện!")
+                .setContentText(msg)
+                .setStyle(Notification.BigTextStyle().bigText(msg))
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setAutoCancel(true)
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                @Suppress("DEPRECATION")
+                builder.setPriority(Notification.PRIORITY_HIGH)
+            }
+            if (pi != null) builder.setContentIntent(pi)
+            nm.notify(202, builder.build())
+        } catch (_: Exception) {}
+    }
+
+    private fun alertUser(msg: String, loud: Boolean = true) {
         stopAuto(msg)
+        postAlertNotification(msg)
         if (HelperPrefs.soundAlert) {
-            try {
-                val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
-                tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 320)
-                handler.postDelayed({ tone.release() }, 450)
-            } catch (_: Exception) {}
+            val repeats = if (loud) 4 else 2
+            val gapMs = if (loud) 460L else 380L
+            for (i in 0 until repeats) {
+                handler.postDelayed({
+                    try {
+                        val stream = if (loud) AudioManager.STREAM_ALARM else AudioManager.STREAM_NOTIFICATION
+                        val tone = try {
+                            ToneGenerator(stream, 100)
+                        } catch (_: Exception) {
+                            ToneGenerator(AudioManager.STREAM_NOTIFICATION, 95)
+                        }
+                        val type = if (i % 2 == 0) ToneGenerator.TONE_PROP_BEEP2 else ToneGenerator.TONE_SUP_CONFIRM
+                        tone.startTone(type, 300)
+                        handler.postDelayed({ tone.release() }, 360)
+                    } catch (_: Exception) {}
+                }, i * gapMs)
+            }
         }
         try {
             val vib = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            val pattern = if (loud) longArrayOf(0, 320, 140, 320, 140, 480) else longArrayOf(0, 260)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vib?.vibrate(VibrationEffect.createOneShot(250, VibrationEffect.DEFAULT_AMPLITUDE))
+                vib?.vibrate(VibrationEffect.createWaveform(pattern, -1))
             } else {
                 @Suppress("DEPRECATION")
-                vib?.vibrate(250)
+                vib?.vibrate(pattern, -1)
             }
         } catch (_: Exception) {}
     }
@@ -150,7 +242,7 @@ class GameAccessibilityService : AccessibilityService() {
         val list = mutableListOf<AccessibilityNodeInfo>()
         val stack = ArrayDeque<AccessibilityNodeInfo>()
         stack.add(root)
-        while (stack.isNotEmpty() && list.size < 550) {
+        while (stack.isNotEmpty() && list.size < 600) {
             val node = stack.removeFirst()
             list.add(node)
             for (i in 0 until node.childCount) {
@@ -170,6 +262,25 @@ class GameAccessibilityService : AccessibilityService() {
         val t = n.text?.toString()?.trim().orEmpty()
         val d = n.contentDescription?.toString()?.trim().orEmpty()
         return "$t $d".trim()
+    }
+
+    private fun subtreeText(n: AccessibilityNodeInfo, maxDepth: Int = 5): String {
+        val parts = mutableListOf<String>()
+        val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+        stack.add(Pair(n, 0))
+        var seen = 0
+        while (stack.isNotEmpty() && seen < 32) {
+            val (cur, depth) = stack.removeFirst()
+            seen++
+            val t = nodeText(cur)
+            if (t.isNotEmpty() && parts.lastOrNull() != t) parts.add(t)
+            if (depth < maxDepth) {
+                for (i in 0 until cur.childCount) {
+                    cur.getChild(i)?.let { stack.addLast(Pair(it, depth + 1)) }
+                }
+            }
+        }
+        return parts.joinToString(" ").replace(Regex("\\s+"), " ").trim()
     }
 
     private fun boundsOf(n: AccessibilityNodeInfo): Rect {
@@ -603,6 +714,116 @@ class GameAccessibilityService : AccessibilityService() {
         return false
     }
 
+    private fun tryAutoFishTick(nodes: List<AccessibilityNodeInfo>): Boolean {
+        val joinedDesc = nodes.joinToString(" | ") { combinedText(it) }.lowercase()
+        val isFishing = joinedDesc.contains("buông câu bên người") ||
+            joinedDesc.contains("canh ô vàng") ||
+            joinedDesc.contains("dừng con lăn") ||
+            joinedDesc.contains("buổi câu cá tạm dừng") ||
+            (joinedDesc.contains("đã câu") && joinedDesc.contains("/10 cá")) ||
+            (joinedDesc.contains("con lăn") && joinedDesc.contains("ô vàng"))
+        if (!isFishing) return false
+
+        // Nút bắt đầu / tiếp tục câu cá
+        findButtonByText(nodes, "Bắt đầu · 30 giây", "Tiếp tục câu cá", exact = false, minYRatio = 0.25f)?.let {
+            clickButton(it, forceGesture = true)
+            emit("🎣 Bắt đầu hỗ trợ câu cá (canh ô vàng 45–55%)!")
+            return true
+        }
+
+        // Tìm và lưu tọa độ nút dừng con lăn để bấm tức thì
+        val reelBtn = nodes.firstOrNull { n ->
+            val t = combinedText(n).lowercase()
+            (t.contains("dừng con lăn") || t.contains("chờ cá cắn") || t.contains("chờ lượt tiếp")) &&
+                boundsOf(n).height() > 0 && boundsOf(n).width() > 0
+        }?.let { findClickableAncestor(it) ?: it }
+        if (reelBtn != null) {
+            val r = boundsOf(reelBtn)
+            if (r.width() > 0 && r.height() > 0) {
+                fishReelX = r.exactCenterX()
+                fishReelY = r.exactCenterY()
+            }
+        }
+
+        val posMatch = Regex("con\\s*lăn\\s*(\\d+(?:[.,]\\d+)?)\\s*%").find(joinedDesc)
+        val pos = posMatch?.groupValues?.get(1)?.replace(',', '.')?.toFloatOrNull()
+        val now = android.os.SystemClock.uptimeMillis()
+        if (pos != null && pos in 43.5f..56.5f && reelBtn != null && reelBtn.isEnabled && now - lastFishTapMs > 700L) {
+            val targetX = if (fishReelX > 0f) fishReelX else boundsOf(reelBtn).exactCenterX()
+            val targetY = if (fishReelY > 0f) fishReelY else boundsOf(reelBtn).exactCenterY()
+            tapPoint(targetX, targetY)
+            lastFishTapMs = now
+            emit("🎣 Đã giật cần tại ${pos.toInt()}% (ô vàng)!")
+        }
+        return true
+    }
+
+    private fun checkSpecialEventAlert(nodes: List<AccessibilityNodeInfo>, joinedDesc: String): Boolean {
+        if (HelperPrefs.giveUpMode || !HelperPrefs.alertRouteEvents) return false
+
+        // Du hồ (mời du hồ, thay đồ du hồ, thích khách trên hồ, chọn thưởng sau câu cá)
+        val isLakeEvent = joinedDesc.contains("triệu kiến · du hồ") ||
+            joinedDesc.contains("tiếp tục du hồ cùng hoàng đế") ||
+            joinedDesc.contains("thích khách trên hồ") ||
+            joinedDesc.contains("y phục du hồ") ||
+            joinedDesc.contains("một chuyến du hồ") ||
+            joinedDesc.contains("cùng trẫm câu cá") ||
+            joinedDesc.contains("ở bên hoàng đế đêm nay") ||
+            findButtonByText(nodes, "Nhận lời · Du hồ", "Lao ra cứu giá", "Lên thuyền cùng hoàng đế", "Ở bên hoàng đế đêm nay", exact = false, minYRatio = 0.25f) != null
+        if (isLakeEvent) {
+            alertUser("🔔 SỰ KIỆN DU HỒ! Vào tự chơi / chọn thưởng ngay!")
+            return true
+        }
+
+        // Thị tẩm / Hoàng đế lật thẻ bài / Tỵ Tử Thang
+        val isImperialNight = joinedDesc.contains("hoàng đế lật thẻ bài") ||
+            joinedDesc.contains("kỳ ngộ · lệnh triệu kiến") ||
+            joinedDesc.contains("mật lệnh · thân vương nhắc hẹn") ||
+            joinedDesc.contains("tiếp tục buổi thị tẩm") ||
+            joinedDesc.contains("tỵ tử thang") ||
+            joinedDesc.contains("đêm nay đến thực hiện nghĩa vụ") ||
+            findButtonByText(nodes, "Nhận lời thị tẩm", "Cáo bệnh xin khất", exact = false, minYRatio = 0.25f) != null ||
+            findButtonByText(nodes, "Thị tẩm", exact = true, minYRatio = 0.25f) != null
+        if (isImperialNight) {
+            alertUser("🔔 SỰ KIỆN THỊ TẨM / TRIỆU KIẾN! Vào tự chơi ngay!")
+            return true
+        }
+
+        // Yêu phi / Hoàng đế / Bạch nguyệt quang
+        if (joinedDesc.contains("yêu phi hoạ quốc") || joinedDesc.contains("hoàng đế triệu kiến") || joinedDesc.contains("ngự giá ghé thăm")) {
+            alertUser("🎉 GẶP TUYẾN YÊU PHI / HOÀNG ĐẾ! Vào tự chơi ngay!")
+            return true
+        }
+        if (joinedDesc.contains("bạch nguyệt quang") && (joinedDesc.contains("trở về") || joinedDesc.contains("vu oan") || joinedDesc.contains("bên hồ"))) {
+            alertUser("⚠ SỰ KIỆN BẠCH NGUYỆT QUANG! Hãy tự chọn hướng xử lý!")
+            return true
+        }
+
+        // Đánh đàn (Guqin)
+        if (joinedDesc.contains("sân khấu đàn cổ cầm") || joinedDesc.contains("gảy một khúc tri âm") || joinedDesc.contains("triệu kiến · một khúc cổ cầm")) {
+            alertUser("🎵 SỰ KIỆN ĐÁNH ĐÀN (Guqin)! Mời bạn vào chơi nhịp!")
+            return true
+        }
+
+        // Các sự kiện đặc biệt / bước ngoặt khác
+        val specialChecks = listOf(
+            listOf("kỳ ngộ bên rèm ngọc", "một lần đặc tuyển", "bí mật dưới hàng liễu") to "🔔 KỲ NGỘ ĐẶC BIỆT! Vào xem ngay!",
+            listOf("sắc lập hoàng hậu", "ý chỉ lập hậu", "tiếp tục đại lễ sắc phong", "chiếu chỉ sắc phong") to "👑 SẮC PHONG / LẬP HẬU! Vào tự quyết định!",
+            listOf("cùng người du ngoạn thiên hạ") to "🔔 HOÀNG ĐẾ RỦ DU NGOẠN THIÊN HẠ!",
+            listOf("một lời cầu hôn", "mật thư ngoài cửa son", "mật thư dưới gối") to "💌 SỰ KIỆN CẦU HÔN / MẬT THƯ!",
+            listOf("hỏa hoạn trong cung", "linh miêu trong vườn vắng", "huyền thú trả thù") to "⚠ BIẾN CỐ NGUY HIỂM! Vào xử lý ngay!",
+            listOf("khó sinh · tin từ tẩm điện", "tin mừng trong cung", "sinh hoàng tự", "ân thưởng sau sinh") to "👶 TIN MỪNG / SINH NỞ TRONG CUNG!",
+            listOf("thái y bẩm báo", "ân chỉ nhận con", "chuyện tỷ muội kim lan", "tiếp tục buổi hẹn") to "🔔 SỰ KIỆN ĐẶC BIỆT! Vào tự chọn ngay!"
+        )
+        for ((keys, msg) in specialChecks) {
+            if (keys.any { joinedDesc.contains(it) }) {
+                alertUser(msg)
+                return true
+            }
+        }
+        return false
+    }
+
     private fun step() {
         if (paintingInProgress) return
         val root = rootInActiveWindow ?: return
@@ -613,6 +834,7 @@ class GameAccessibilityService : AccessibilityService() {
 
         val nodes = collectNodes(root)
         val joined = nodes.joinToString(" | ") { nodeText(it) }.lowercase()
+        val joinedDesc = nodes.joinToString(" | ") { combinedText(it) }.lowercase()
 
         // 0. Nếu đang Buông xuôi mà đã qua đời (nhận +1 điểm luân hồi) -> dừng báo mừng
         if (HelperPrefs.giveUpMode && (joined.contains("kiếp này đã khép") || joined.contains("xem kết cục"))) {
@@ -622,31 +844,46 @@ class GameAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 1. Câu cá -> kiểm tra chặt hơn để tránh false-positive với nhật ký
-        val isFishingScreen = (joined.contains("đã câu") && joined.contains("còn")) || joined.contains("buổi câu cá tạm dừng")
-        if (HelperPrefs.alertFishing && isFishingScreen) {
-            alertUser("🎣 CÓ SỰ KIỆN CÂU CÁ! Mời bạn vào tự câu.")
-            return
+        // 1. Câu cá (minigame trên hồ): hỗ trợ tự canh ô vàng 45–55% hoặc réo báo
+        val isFishingScreen = joinedDesc.contains("buông câu bên người") ||
+            joinedDesc.contains("canh ô vàng") ||
+            joinedDesc.contains("dừng con lăn") ||
+            joinedDesc.contains("buổi câu cá tạm dừng") ||
+            (joinedDesc.contains("đã câu") && joinedDesc.contains("/10 cá")) ||
+            (joinedDesc.contains("con lăn") && joinedDesc.contains("ô vàng"))
+        if (isFishingScreen) {
+            if (HelperPrefs.autoFish) {
+                if (!fishingLoopActive) {
+                    fishingLoopActive = true
+                    emit("🎣 Đang tự hỗ trợ câu cá (canh ô vàng 45–55%)...")
+                    handler.removeCallbacks(fishRunnable)
+                    handler.post(fishRunnable)
+                }
+                tryAutoFishTick(nodes)
+                return
+            }
+            if (HelperPrefs.alertFishing) {
+                alertUser("🎣 CÓ SỰ KIỆN CÂU CÁ! Mời bạn vào tự câu.")
+                return
+            }
+        } else if (fishingLoopActive) {
+            stopFishLoop()
         }
 
-        // 1b. Đánh đàn (Guqin) -> nhận kết quả nếu xong, còn đang chơi thì báo chuông
+        // 1b. Đánh đàn (Guqin) -> nhận kết quả nếu xong
         if (joined.contains("khúc đàn đã khép")) {
             findButtonByText(nodes, "Tiếp tục", exact = true, minYRatio = 0.5f)?.let {
-                clickButton(it)
+                clickButton(it, forceGesture = true)
                 emit("🎵 Đánh đàn xong → Tiếp tục!")
                 return
             }
-        }
-        if (HelperPrefs.alertRouteEvents && (joined.contains("sân khấu đàn cổ cầm") || joined.contains("gảy một khúc tri âm"))) {
-            alertUser("🎵 GẶP ĐÁNH ĐÀN (Guqin)! Mời bạn vào chơi nhịp nhé.")
-            return
         }
 
         // 1c. Caro ngự uyển (XO 11x11)
         if (joined.contains("caro ngự uyển") || joined.contains("bàn caro 11 hàng 11 cột")) {
             val endBtn = findButtonByText(nodes, "Tiếp tục", exact = true, minYRatio = 0.72f)
             if (endBtn != null) {
-                clickButton(endBtn)
+                clickButton(endBtn, forceGesture = true)
                 emit("⭕ Caro xong ván → Tiếp tục!")
                 return
             }
@@ -673,22 +910,27 @@ class GameAccessibilityService : AccessibilityService() {
             }
         }
         findButtonByText(nodes, "Khép lại lễ hội", minYRatio = 0.4f)?.let { btn ->
-            clickButton(btn)
+            clickButton(btn, forceGesture = true)
             if (!HelperPrefs.giveUpMode) {
                 alertUser("Không được sủng ở Hoa khôi T6! Bật Buông xuôi nếu muốn tự tụt HP về 0.")
             }
             return
         }
 
+        // 3b. Réo báo Du hồ, Thị tẩm, Yêu phi, Bạch nguyệt quang, Đánh đàn & các SK đặc biệt khác
+        if (checkSpecialEventAlert(nodes, joinedDesc)) {
+            return
+        }
+
         // 4. Xác nhận Skip miễn phí Hoa khôi (check nút xác nhận TRƯỚC nút "Skip")
         if (HelperPrefs.autoFashionSkip) {
             findButtonByText(nodes, "Bỏ qua miễn phí", exact = true, minYRatio = 0.25f)?.let {
-                clickButton(it)
+                clickButton(it, forceGesture = true)
                 emit("Hoa khôi T6: Xác nhận bỏ qua miễn phí.")
                 return
             }
             findButtonByText(nodes, "Skip", exact = false, maxYRatio = 0.35f)?.let {
-                clickButton(it)
+                clickButton(it, forceGesture = true)
                 emit("Hoa khôi T6: Bấm Skip miễn phí.")
                 return
             }
@@ -696,9 +938,9 @@ class GameAccessibilityService : AccessibilityService() {
 
         // 4b. Lời mời Hoa khôi (fashion-accept), màn khen (fashion-praise), màn xướng danh (fashion-next)
         if (HelperPrefs.autoFashionDress) {
-            findButtonByText(nodes, "Tham gia lễ hội", exact = true, minYRatio = 0.55f)?.let {
+            findButtonByText(nodes, "Tham gia lễ hội", exact = true, minYRatio = 0.50f)?.let {
                 resetDressState()
-                clickButton(it)
+                clickButton(it, forceGesture = true)
                 emit("Hoa khôi T6: Vào phối đồ dự hội!")
                 return
             }
@@ -708,50 +950,110 @@ class GameAccessibilityService : AccessibilityService() {
                 "Nghe ban thưởng", "Nghe lời hoàng đế", "Tạ ơn · Lui về",
                 "Nghe xướng danh Á khôi", "Xướng tên tiếp",
                 exact = false,
-                minYRatio = 0.65f
+                minYRatio = 0.60f
             )?.let {
-                clickButton(it)
-                emit("Hoa khôi T6: \"${nodeText(it).take(22)}\"")
+                clickButton(it, forceGesture = true)
+                emit("Hoa khôi T6: \"${subtreeText(it).take(22)}\"")
                 return
             }
         }
 
-        // 5. Tự phối đồ Hoa khôi T6 theo tổ hợp (Y phục × Trang sức)
-        if (HelperPrefs.autoFashionDress && joined.contains("phối đồ dự hội")) {
-            val enterBtn = findButtonByText(nodes, "Tham gia", exact = true, minYRatio = 0.65f)
-            if (enterBtn != null && enterBtn.isEnabled && joined.contains("đủ điều kiện")) {
-                clickButton(enterBtn)
+        // 5. Tự phối đồ Hoa khôi T6 theo tổ hợp (Y phục × Trang sức) — dùng subtreeText + forceGesture
+        if (HelperPrefs.autoFashionDress && joinedDesc.contains("phối đồ dự hội")) {
+            val isFitMet = joinedDesc.contains("✓ đủ điều kiện") ||
+                (joinedDesc.contains("đủ điều kiện") && !joinedDesc.contains("chưa đủ điều kiện"))
+            val enterBtn = findButtonByText(nodes, "Tham gia", exact = true, minYRatio = 0.60f)
+            if (isFitMet && enterBtn != null && enterBtn.isEnabled) {
+                clickButton(enterBtn, forceGesture = true)
                 resetDressState()
-                emit("Hoa khôi T6: Đủ điều kiện → Tham gia!")
+                emit("Hoa khôi T6: ✓ Đủ điều kiện → Tham gia!")
                 return
             }
 
             val h = screenHeight()
-            val robeTab = findButtonByText(nodes, "Y phục", exact = true, minYRatio = 0.35f, maxYRatio = 0.78f)
-            val hairTab = findButtonByText(nodes, "Trang sức", exact = true, minYRatio = 0.35f, maxYRatio = 0.78f)
-            val prevPage = findButtonByText(nodes, "‹", exact = true, minYRatio = 0.48f, maxYRatio = 0.90f)
-            val nextPage = findButtonByText(nodes, "›", exact = true, minYRatio = 0.48f, maxYRatio = 0.90f)
-
-            val onHairPage = joined.contains("trang sức ·")
-            val onRobePage = joined.contains("y phục ·")
-
-            val itemNodes = nodes.filter { n ->
-                val r = boundsOf(n)
-                n.isClickable && n.isEnabled && r.exactCenterY() > h * 0.45f && r.exactCenterY() < h * 0.85f &&
-                    nodeText(n).isNotEmpty() &&
-                    !listOf("tham gia", "rút lui", "y phục", "trang sức", "‹", "›").contains(nodeText(n).lowercase())
+            fun findShortBtn(vararg needles: String, minY: Float, maxY: Float, maxLen: Int = 20): AccessibilityNodeInfo? {
+                val matches = mutableListOf<AccessibilityNodeInfo>()
+                for (n in nodes) {
+                    if (!n.isEnabled) continue
+                    val clickable = findClickableAncestor(n) ?: continue
+                    val r = boundsOf(clickable)
+                    if (r.width() <= 0 || r.height() <= 0) continue
+                    if (r.exactCenterY() < h * minY || r.exactCenterY() > h * maxY) continue
+                    if (r.height() > h * 0.25f) continue
+                    val lbl = subtreeText(clickable).lowercase()
+                    val desc = combinedText(clickable).lowercase()
+                    val self = combinedText(n).lowercase()
+                    if (lbl.length > maxLen && desc.length > maxLen && self.length > maxLen) continue
+                    if (needles.any { k ->
+                        val kl = k.lowercase()
+                        lbl == kl || self == kl || desc.contains(kl) || (kl.length >= 4 && lbl.contains(kl))
+                    }) {
+                        matches.add(clickable)
+                    }
+                }
+                return matches.distinctBy { boundsOf(it).toShortString() }.firstOrNull()
             }
+
+            val robeTab = findShortBtn("Y phục", minY = 0.22f, maxY = 0.80f, maxLen = 18)
+            val hairTab = findShortBtn("Trang sức", minY = 0.22f, maxY = 0.80f, maxLen = 18)
+            val prevPage = findShortBtn("‹", "Trang trước", minY = 0.42f, maxY = 0.96f, maxLen = 22)
+            val nextPage = findShortBtn("›", "Trang sau", minY = 0.42f, maxY = 0.96f, maxLen = 22)
+
+            val pageMatch = Regex("(y\\s*phục|trang\\s*sức)\\s*·\\s*(\\d+)\\s*/\\s*(\\d+)").find(joinedDesc)
+            val pageTab = pageMatch?.groupValues?.get(1)?.replace(Regex("\\s+"), " ")
+            val curPage = pageMatch?.groupValues?.get(2)?.toIntOrNull()
+            val totalPages = pageMatch?.groupValues?.get(3)?.toIntOrNull()
+
+            val onHairPage = (pageTab != null && pageTab.contains("trang sức")) ||
+                joinedDesc.contains("không đeo") ||
+                hairTab?.isSelected == true
+            val onRobePage = (pageTab != null && pageTab.contains("y phục")) ||
+                (robeTab?.isSelected == true && !onHairPage)
+
+            val minItemY = listOfNotNull(robeTab, hairTab).maxOfOrNull { boundsOf(it).bottom.toFloat() }
+                ?.takeIf { it > h * 0.20f && it < h * 0.82f } ?: (h * 0.36f)
+            val maxItemY = listOfNotNull(prevPage, nextPage, enterBtn).minOfOrNull { boundsOf(it).top.toFloat() }
+                ?.takeIf { it > minItemY + 40f } ?: (h * 0.88f)
+
+            val excluded = setOf("tham gia", "rút lui", "y phục", "trang sức", "‹", "›", "trang trước", "trang sau")
+            val itemNodes = nodes.mapNotNull { n ->
+                val target = findClickableAncestor(n) ?: return@mapNotNull null
+                if (!target.isEnabled) return@mapNotNull null
+                val r = boundsOf(target)
+                if (r.width() < 24 || r.height() < 24) return@mapNotNull null
+                val cy = r.exactCenterY()
+                if (cy < minItemY || cy > maxItemY) return@mapNotNull null
+                if (r.height() > h * 0.30f) return@mapNotNull null
+                val label = subtreeText(target)
+                val low = label.lowercase()
+                if (excluded.contains(low) || low.contains("trang trước") || low.contains("trang sau") || low.contains("tham gia lễ hội")) {
+                    return@mapNotNull null
+                }
+                if (low.contains("đủ điều kiện")) return@mapNotNull null
+                target
+            }.distinctBy { boundsOf(it).toShortString() }
+                .sortedWith(compareBy({ boundsOf(it).centerY() / 80 }, { boundsOf(it).centerX() }))
+
+            fun itemKey(node: AccessibilityNodeInfo): String {
+                val txt = subtreeText(node)
+                if (txt.isNotEmpty()) return txt
+                val r = boundsOf(node)
+                return "pos:${r.centerX() / 60}_${r.centerY() / 60}"
+            }
+
+            val atFirstPage = curPage != null && curPage <= 1
+            val atLastPage = curPage != null && totalPages != null && curPage >= totalPages
 
             when (dressMode) {
                 "rewind_robe" -> {
                     if (!onRobePage && robeTab != null) {
-                        clickButton(robeTab)
+                        clickButton(robeTab, forceGesture = true)
                         emit("Hoa khôi T6: Về tab Y phục...")
                         return
                     }
-                    if (prevPage != null && prevPage.isEnabled && dressPageSteps < 5) {
+                    if (!atFirstPage && prevPage != null && dressPageSteps < 6) {
                         dressPageSteps++
-                        clickButton(prevPage)
+                        clickButton(prevPage, forceGesture = true)
                         return
                     }
                     dressPageSteps = 0
@@ -759,13 +1061,13 @@ class GameAccessibilityService : AccessibilityService() {
                 }
                 "rewind_hair" -> {
                     if (!onHairPage && hairTab != null) {
-                        clickButton(hairTab)
+                        clickButton(hairTab, forceGesture = true)
                         emit("Hoa khôi T6: Sang tab Trang sức...")
                         return
                     }
-                    if (prevPage != null && prevPage.isEnabled && dressPageSteps < 5) {
+                    if (!atFirstPage && prevPage != null && dressPageSteps < 6) {
                         dressPageSteps++
-                        clickButton(prevPage)
+                        clickButton(prevPage, forceGesture = true)
                         return
                     }
                     dressPageSteps = 0
@@ -776,62 +1078,59 @@ class GameAccessibilityService : AccessibilityService() {
 
             if (dressMode == "pick_robe") {
                 if (!onRobePage && robeTab != null) {
-                    clickButton(robeTab)
+                    clickButton(robeTab, forceGesture = true)
                     return
                 }
-                val nextRobe = itemNodes.firstOrNull { triedRobes.add(nodeText(it)) }
-                if (nextRobe != null && dressRobeCount < 12) {
-                    dressRobeCount++
-                    dressPageSteps = 0
-                    clickButton(nextRobe)
-                    dressMode = "rewind_hair"
-                    emit("Hoa khôi T6: Thử Y phục #$dressRobeCount \"${nodeText(nextRobe).take(18)}\"")
-                    return
-                }
-                if (nextPage != null && nextPage.isEnabled && dressPageSteps < 5 && dressRobeCount < 12) {
-                    dressPageSteps++
-                    clickButton(nextPage)
-                    return
+                if (dressRobeCount < 12) {
+                    val nextRobe = itemNodes.firstOrNull { !triedRobes.contains(itemKey(it)) }
+                    if (nextRobe != null) {
+                        val key = itemKey(nextRobe)
+                        triedRobes.add(key)
+                        dressRobeCount++
+                        dressPageSteps = 0
+                        clickButton(nextRobe, forceGesture = true)
+                        dressMode = "rewind_hair"
+                        emit("Hoa khôi T6: Thử Y phục #$dressRobeCount \"${key.take(18)}\"")
+                        return
+                    }
+                    if (!atLastPage && nextPage != null && dressPageSteps < 6) {
+                        dressPageSteps++
+                        clickButton(nextPage, forceGesture = true)
+                        emit("Hoa khôi T6: Sang trang Y phục tiếp...")
+                        return
+                    }
                 }
                 resetDressState()
-                alertUser("Chưa tự phối đủ cặp Y phục × Trang sức đạt chủ đề Hoa khôi.")
+                alertUser("Chưa tự phối đủ cặp Y phục × Trang sức đạt chủ đề Hoa khôi (thấy ${itemNodes.size} món/trang).")
                 return
             }
 
             if (dressMode == "scan_hair") {
                 if (!onHairPage && hairTab != null) {
-                    clickButton(hairTab)
+                    clickButton(hairTab, forceGesture = true)
                     return
                 }
-                val nextHair = itemNodes.firstOrNull { triedHairs.add(nodeText(it)) }
-                if (nextHair != null && triedHairs.size <= 16) {
-                    clickButton(nextHair)
-                    emit("Hoa khôi T6: Phối Trang sức \"${nodeText(nextHair).take(18)}\"")
-                    return
-                }
-                if (nextPage != null && nextPage.isEnabled && dressPageSteps < 5 && triedHairs.size <= 16) {
-                    dressPageSteps++
-                    clickButton(nextPage)
-                    return
+                if (triedHairs.size < 16) {
+                    val nextHair = itemNodes.firstOrNull { !triedHairs.contains(itemKey(it)) }
+                    if (nextHair != null) {
+                        val key = itemKey(nextHair)
+                        triedHairs.add(key)
+                        clickButton(nextHair, forceGesture = true)
+                        emit("Hoa khôi T6: Phối Trang sức \"${key.take(18)}\"")
+                        return
+                    }
+                    if (!atLastPage && nextPage != null && dressPageSteps < 6) {
+                        dressPageSteps++
+                        clickButton(nextPage, forceGesture = true)
+                        return
+                    }
                 }
                 dressPageSteps = 0
                 dressMode = "rewind_robe"
-                if (robeTab != null) clickButton(robeTab)
+                if (robeTab != null) clickButton(robeTab, forceGesture = true)
                 return
             }
             return
-        }
-
-        // 5b. Cảnh báo tuyến Yêu phi / Bạch nguyệt quang / gặp riêng Hoàng đế
-        if (HelperPrefs.alertRouteEvents && !HelperPrefs.giveUpMode) {
-            if (joined.contains("yêu phi hoạ quốc") || joined.contains("hoàng đế triệu kiến") || joined.contains("ngự giá ghé thăm")) {
-                alertUser("🎉 GẶP TUYẾN YÊU PHI / HOÀNG ĐẾ! Vào tự chơi ngay.")
-                return
-            }
-            if (joined.contains("bạch nguyệt quang") && (joined.contains("trở về") || joined.contains("vu oan bên hồ"))) {
-                alertUser("⚠ SỰ KIỆN BẠCH NGUYỆT QUANG! Hãy tự chọn hướng xử lý.")
-                return
-            }
         }
 
         // 6. Sự kiện có % ("Thuận lợi XX%") -> CHỈ bấm nút thật clickable!
