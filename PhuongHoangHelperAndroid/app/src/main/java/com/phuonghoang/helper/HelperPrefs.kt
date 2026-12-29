@@ -26,6 +26,10 @@ object HelperPrefs {
     var alertFishing: Boolean = true
     var autoSkipNoRate: Boolean = true
     var soundAlert: Boolean = true
+    var monthPinX: Float = -1f
+    var monthPinY: Float = -1f
+
+    fun hasMonthPin(): Boolean = monthPinX >= 0f && monthPinY >= 0f
 
     fun load(ctx: Context) {
         val p = sp(ctx)
@@ -44,6 +48,8 @@ object HelperPrefs {
         alertFishing = p.getBoolean("alertFishing", true)
         autoSkipNoRate = p.getBoolean("autoSkipNoRate", true)
         soundAlert = p.getBoolean("soundAlert", true)
+        monthPinX = p.getFloat("monthPinX", -1f)
+        monthPinY = p.getFloat("monthPinY", -1f)
     }
 
     fun save(ctx: Context) {
@@ -63,6 +69,8 @@ object HelperPrefs {
             .putBoolean("alertFishing", alertFishing)
             .putBoolean("autoSkipNoRate", autoSkipNoRate)
             .putBoolean("soundAlert", soundAlert)
+            .putFloat("monthPinX", monthPinX)
+            .putFloat("monthPinY", monthPinY)
             .apply()
     }
 }
