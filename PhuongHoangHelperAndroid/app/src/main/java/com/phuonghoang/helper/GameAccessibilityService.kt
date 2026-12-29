@@ -57,6 +57,7 @@ class GameAccessibilityService : AccessibilityService() {
     private var fishReelY: Float = -1f
     private var autoLearnedMonthX: Float = -1f
     private var autoLearnedMonthY: Float = -1f
+    private var noActivityTicks: Int = 0
 
     private fun resetDressState() {
         triedRobes.clear()
@@ -128,7 +129,7 @@ class GameAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         HelperPrefs.load(this)
         instance = this
-        emit("Đã kết nối Trợ năng (v2.7).")
+        emit("Đã kết nối Trợ năng (v2.8).")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -158,7 +159,8 @@ class GameAccessibilityService : AccessibilityService() {
         stuckHits = 0
         autoLearnedMonthX = -1f
         autoLearnedMonthY = -1f
-        emit(if (HelperPrefs.giveUpMode) "💀 Đang Buông xuôi..." else "▶ Đang chạy Auto v2.7...")
+        noActivityTicks = 0
+        emit(if (HelperPrefs.giveUpMode) "💀 Đang Buông xuôi..." else "▶ Đang chạy Auto v2.8...")
         handler.removeCallbacks(loopRunnable)
         handler.post(loopRunnable)
     }
@@ -340,7 +342,7 @@ class GameAccessibilityService : AccessibilityService() {
         val rootRect = boundsOf(root)
         val nodes = collectNodes(root)
         val sb = StringBuilder()
-        sb.appendLine("=== PHUONG HOANG DUMP v2.6 ===")
+        sb.appendLine("=== PHUONG HOANG DUMP v2.8 ===")
         sb.appendLine("pkg=${root.packageName} | res=${dm.widthPixels}x${dm.heightPixels} | real=${rw}x${rh} | density=${dm.density}")
         sb.appendLine("statusBar=$statusH | navBar=$navH | rootRect=$rootRect | totalNodes=${nodes.size}")
         sb.appendLine("monthPin=(${HelperPrefs.monthPinX.toInt()}, ${HelperPrefs.monthPinY.toInt()}) | autoMonth=(${autoLearnedMonthX.toInt()}, ${autoLearnedMonthY.toInt()})")
@@ -460,8 +462,9 @@ class GameAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Tìm riêng nút hoạt động rèn 7 chỉ số và Y quan ở khu dưới màn hình (40% đến 84%),
+     * Tìm riêng nút hoạt động rèn 7 chỉ số và Y quan ở khu dưới màn hình (34% đến 86%),
      * tách khỏi vùng thanh đáy +1 THÁNG để không bấm nhầm.
+     * Lưu ý: KHÔNG loại bỏ nút có chữ "+2" / "-1" (chỉ loại nhãn chỉ số tĩnh không có dấu +/- và không có "thể lực").
      */
     private fun findActivityButton(nodes: List<AccessibilityNodeInfo>, actLabel: String): AccessibilityNodeInfo? {
         val h = screenHeight()
@@ -474,27 +477,45 @@ class GameAccessibilityService : AccessibilityService() {
             val r = boundsOf(clickable)
             if (r.width() <= 0 || r.height() <= 0) continue
             val cy = r.exactCenterY()
-            if (cy < h * 0.40f || cy > h * 0.84f) continue
-            if (r.height() > h * 0.25f) continue
+            if (cy < h * 0.34f || cy > h * 0.86f) continue
+            if (r.height() > h * 0.28f) continue
 
             val txt = nodeText(n).lowercase()
             val desc = n.contentDescription?.toString()?.lowercase().orEmpty()
             val cDesc = clickable.contentDescription?.toString()?.lowercase().orEmpty()
-            val full = "$txt $desc $cDesc"
+            val sub = subtreeText(clickable, maxDepth = 3).lowercase()
+            val full = "$txt $desc $cDesc $sub"
 
             if (!full.contains(kl)) continue
-            val looksLikeStatRail = Regex("\\b\\d{1,3}\\b").containsMatchIn(txt) && !full.contains("thể lực")
-            if (looksLikeStatRail) continue
+            val isPureStatBadge = cy < h * 0.50f &&
+                !full.contains("thể lực") &&
+                !full.contains("+") &&
+                !full.contains("−") &&
+                !full.contains("bạc") &&
+                Regex("^\\D*\\d{1,3}\\D*$").matches(sub.trim())
+            if (isPureStatBadge) continue
 
             var score = 0
             if (full.contains("thể lực")) score += 100
-            if (txt == kl) score += 40
+            if (full.contains("+") || full.contains("bạc")) score += 35
+            if (txt == kl || sub.startsWith(kl)) score += 40
             if (clickable.className?.toString()?.contains("Button", ignoreCase = true) == true) score += 20
-            if (cy > h * 0.55f) score += 15
+            if (cy > h * 0.52f) score += 15
             candidates.add(Triple(clickable, score, r.centerY()))
         }
 
         return candidates.maxWithOrNull(compareBy<Triple<AccessibilityNodeInfo, Int, Int>> { it.second }.thenBy { it.third })?.first
+    }
+
+    private fun scrollActivitiesDown(): Boolean {
+        val w = screenWidth().toFloat()
+        val h = screenHeight().toFloat()
+        val path = Path().apply {
+            moveTo(w * 0.5f, h * 0.72f)
+            lineTo(w * 0.5f, h * 0.42f)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 220L)
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
     /**
@@ -919,51 +940,10 @@ class GameAccessibilityService : AccessibilityService() {
         val board = IntArray(n * n)
         for ((idx, pair) in cellMap) board[idx] = pair.second
 
-        val dirs = listOf(Pair(1, 0), Pair(0, 1), Pair(1, 1), Pair(1, -1))
-        fun lineScore(r: Int, c: Int, who: Int): Long {
-            var total = 0L
-            for ((dr, dc) in dirs) {
-                var cnt = 1
-                var openEnds = 0
-                for (sgn in listOf(-1, 1)) {
-                    var rr = r + dr * sgn
-                    var cc = c + dc * sgn
-                    while (rr in 0 until n && cc in 0 until n && board[rr * n + cc] == who) {
-                        cnt++
-                        rr += dr * sgn
-                        cc += dc * sgn
-                    }
-                    if (rr in 0 until n && cc in 0 until n && board[rr * n + cc] == 0) openEnds++
-                }
-                total += when {
-                    cnt >= 5 -> 1_000_000L
-                    cnt == 4 -> if (openEnds == 2) 120_000L else if (openEnds == 1) 14_000L else 0L
-                    cnt == 3 -> if (openEnds == 2) 6_000L else if (openEnds == 1) 600L else 0L
-                    cnt == 2 -> if (openEnds == 2) 250L else if (openEnds == 1) 30L else 0L
-                    openEnds == 2 -> 8L
-                    else -> 0L
-                }
-            }
-            return total
-        }
-
-        var bestIdx = empties.first()
-        var bestScore = -1.0
-        for (idx in empties) {
-            val r = idx / n
-            val c = idx % n
-            val atk = lineScore(r, c, 1).toDouble()
-            val def = lineScore(r, c, 2).toDouble() * 1.08
-            val pos = 10.0 - (kotlin.math.abs(r - 5) + kotlin.math.abs(c - 5)) * 0.5
-            val s = atk + def + pos
-            if (s > bestScore) {
-                bestScore = s
-                bestIdx = idx
-            }
-        }
+        val bestIdx = CaroSolver.pickBestMove(board, empties.toSet())
         val target = cellMap[bestIdx]?.first ?: return false
-        emit("⭕ Caro: Đánh hàng ${bestIdx / n + 1}, cột ${bestIdx % n + 1}")
-        return clickButton(target)
+        emit("⭕ Caro AI: Đánh hàng ${bestIdx / n + 1}, cột ${bestIdx % n + 1}")
+        return clickButton(target, forceGesture = false)
     }
 
     private fun shouldForceGesture(sig: String): Boolean =
@@ -1442,6 +1422,24 @@ class GameAccessibilityService : AccessibilityService() {
             return
         }
 
+        // 6a. Sự kiện thi họa (Hội họa nội đình / Đặc tuyển / Đại khảo): luôn ưu tiên THI thay vì "Đứng xem"
+        if (!HelperPrefs.giveUpMode && HelperPrefs.autoPaint) {
+            findButtonByText(
+                nodes,
+                "Nhận giấy, dự thi", "Xin dự thi họa", "Thi họa để thăng phẩm",
+                exact = false,
+                minYRatio = 0.25f
+            )?.let {
+                val sig = "exam:${nodeText(it)}"
+                val force = shouldForceGesture(sig)
+                if (checkStuckSignature(sig)) return
+                noActivityTicks = 0
+                clickButton(it, forceGesture = force, durationMs = if (force) 105L else 75L)
+                emit("🖌 Thi họa: Chọn \"${nodeText(it).take(26)}\" (tự vẽ luôn!)")
+                return
+            }
+        }
+
         // 6b. Sự kiện không có % -> chỉ bỏ qua các nút an toàn khi bật autoSkipNoRate
         if (HelperPrefs.autoSkipNoRate) {
             findButtonByText(
@@ -1454,6 +1452,7 @@ class GameAccessibilityService : AccessibilityService() {
                 val sig = "skip:${nodeText(it)}"
                 val force = shouldForceGesture(sig)
                 if (checkStuckSignature(sig)) return
+                noActivityTicks = 0
                 clickButton(it, forceGesture = force, durationMs = if (force) 105L else 75L)
                 emit("SK không % → Bỏ qua: \"${nodeText(it).take(22)}\"")
                 return
@@ -1481,6 +1480,7 @@ class GameAccessibilityService : AccessibilityService() {
                 val sig = "skipbox:${nodeText(chestBtn)}"
                 val force = shouldForceGesture(sig)
                 if (checkStuckSignature(sig)) return
+                noActivityTicks = 0
                 if (clickButton(chestBtn, forceGesture = force, durationMs = if (force) 105L else 75L)) {
                     emit("Bỏ qua nhanh: \"${nodeText(chestBtn).take(24)}\"")
                     return
@@ -1496,6 +1496,7 @@ class GameAccessibilityService : AccessibilityService() {
                 lastTotalMonthSeen = totalMonth
                 monthClicksInRow = 0
                 activityClicksSinceMonth = 0
+                noActivityTicks = 0
                 lastStepSignature = ""
                 stuckHits = 0
             }
@@ -1515,9 +1516,10 @@ class GameAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 9b. Nếu thể lực đã về 0 (hoặc đã bấm đủ 5 lượt rèn trong tháng) -> bấm +1 THÁNG ngay
+        // 9b. CHỈ qua tháng khi thể lực chắc chắn về 0 (hoặc không đọc được thể lực và đã bấm đủ 5 lượt rèn)
         val stamina = readStamina(nodes)
-        if (stamina == 0 || activityClicksSinceMonth >= 5) {
+        if (stamina == 0 || (stamina == null && activityClicksSinceMonth >= 5)) {
+            noActivityTicks = 0
             clickNextMonth(nodes, "Hết thể lực → +1 THÁNG")
             return
         }
@@ -1528,7 +1530,8 @@ class GameAccessibilityService : AccessibilityService() {
             val treatBtn = findActivityButton(nodes, "Y quan")
             if (treatBtn != null && clickButton(treatBtn)) {
                 activityClicksSinceMonth++
-                emit("HP $hp < ${HelperPrefs.hpThreshold} → Y quan ($activityClicksSinceMonth/5)")
+                noActivityTicks = 0
+                emit("HP $hp < ${HelperPrefs.hpThreshold} → Y quan (${if (stamina != null) "TL $stamina" else "$activityClicksSinceMonth/5"})")
                 return
             } else {
                 emit("Hết bạc / Y quan khóa → bỏ qua, rèn tiếp!")
@@ -1545,15 +1548,38 @@ class GameAccessibilityService : AccessibilityService() {
             } else null
         }
         if (candidates.isNotEmpty()) {
+            noActivityTicks = 0
             val pick = candidates.minByOrNull { it.second }!!
             if (clickButton(pick.third)) {
                 activityClicksSinceMonth++
-                emit("Rèn ${pick.first.actLabel} (${pick.first.label}: ${if (pick.second == 999) "?" else pick.second}) · $activityClicksSinceMonth/5")
+                emit("Rèn ${pick.first.actLabel} (${pick.first.label}: ${if (pick.second == 999) "?" else pick.second}) · ${if (stamina != null) "TL $stamina" else "$activityClicksSinceMonth/5"}")
                 return
             }
         }
 
-        // 12. Hết thể lực / đổi màn -> bấm nút +1 THÁNG ở thanh đáy
+        // 12. CHỐNG BỎ THÁNG SỚM: nếu vẫn còn thể lực (> 0) thì KHÔNG bấm +1 THÁNG!
+        noActivityTicks++
+        if (stamina != null && stamina > 0) {
+            if (noActivityTicks == 3 || noActivityTicks == 6) {
+                scrollActivitiesDown()
+                emit("↻ Còn $stamina thể lực — cuộn tìm nút rèn điểm...")
+                return
+            }
+            if (noActivityTicks >= 10) {
+                noActivityTicks = 0
+                alertUser("⚠ Còn $stamina thể lực nhưng chưa thấy nút rèn điểm (tránh bỏ tháng làm hụt điểm). Hãy kéo xuống khu rèn hoặc bấm 🔍 Quét!")
+                return
+            }
+            emit("⏳ Đang chờ nút rèn hiện ra (còn $stamina thể lực)...")
+            return
+        }
+
+        // Khi không đọc được thể lực: chờ ít nhất 4 nhịp để tránh bấm +1 THÁNG lúc màn đang chuyển cảnh
+        if (noActivityTicks < 4) {
+            emit("⏳ Đang chờ màn hình ổn định ($noActivityTicks/4)...")
+            return
+        }
+        noActivityTicks = 0
         clickNextMonth(nodes, "Hết thể lực → +1 THÁNG")
     }
 }
