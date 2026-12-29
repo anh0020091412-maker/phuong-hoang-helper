@@ -21,9 +21,11 @@ object HelperPrefs {
     var giveUpMode: Boolean = false
     var autoPaint: Boolean = true
     var autoSkipChests: Boolean = true
+    var autoCaro: Boolean = true
     var autoFashionDress: Boolean = true
     var autoFashionSkip: Boolean = true
     var alertFishing: Boolean = true
+    var alertRouteEvents: Boolean = true
     var autoSkipNoRate: Boolean = true
     var soundAlert: Boolean = true
     var monthPinX: Float = -1f
@@ -43,9 +45,11 @@ object HelperPrefs {
         giveUpMode = p.getBoolean("giveUpMode", false)
         autoPaint = p.getBoolean("autoPaint", true)
         autoSkipChests = p.getBoolean("autoSkipChests", true)
+        autoCaro = p.getBoolean("autoCaro", true)
         autoFashionDress = p.getBoolean("autoFashionDress", true)
         autoFashionSkip = p.getBoolean("autoFashionSkip", true)
         alertFishing = p.getBoolean("alertFishing", true)
+        alertRouteEvents = p.getBoolean("alertRouteEvents", true)
         autoSkipNoRate = p.getBoolean("autoSkipNoRate", true)
         soundAlert = p.getBoolean("soundAlert", true)
         monthPinX = p.getFloat("monthPinX", -1f)
@@ -64,9 +68,11 @@ object HelperPrefs {
             .putBoolean("giveUpMode", giveUpMode)
             .putBoolean("autoPaint", autoPaint)
             .putBoolean("autoSkipChests", autoSkipChests)
+            .putBoolean("autoCaro", autoCaro)
             .putBoolean("autoFashionDress", autoFashionDress)
             .putBoolean("autoFashionSkip", autoFashionSkip)
             .putBoolean("alertFishing", alertFishing)
+            .putBoolean("alertRouteEvents", alertRouteEvents)
             .putBoolean("autoSkipNoRate", autoSkipNoRate)
             .putBoolean("soundAlert", soundAlert)
             .putFloat("monthPinX", monthPinX)
