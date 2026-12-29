@@ -21,8 +21,8 @@ android {
         applicationId = "com.phuonghoang.helper"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "2.7.0"
+        versionCode = 11
+        versionName = "2.8.0"
     }
 
     signingConfigs {
