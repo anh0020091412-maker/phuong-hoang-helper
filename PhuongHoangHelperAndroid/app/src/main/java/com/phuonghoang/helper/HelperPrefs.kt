@@ -24,6 +24,7 @@ object HelperPrefs {
     var autoCaro: Boolean = true
     var autoFashionDress: Boolean = true
     var autoFashionSkip: Boolean = true
+    var autoFish: Boolean = true
     var alertFishing: Boolean = true
     var alertRouteEvents: Boolean = true
     var autoSkipNoRate: Boolean = true
@@ -48,6 +49,7 @@ object HelperPrefs {
         autoCaro = p.getBoolean("autoCaro", true)
         autoFashionDress = p.getBoolean("autoFashionDress", true)
         autoFashionSkip = p.getBoolean("autoFashionSkip", true)
+        autoFish = p.getBoolean("autoFish", true)
         alertFishing = p.getBoolean("alertFishing", true)
         alertRouteEvents = p.getBoolean("alertRouteEvents", true)
         autoSkipNoRate = p.getBoolean("autoSkipNoRate", true)
@@ -71,6 +73,7 @@ object HelperPrefs {
             .putBoolean("autoCaro", autoCaro)
             .putBoolean("autoFashionDress", autoFashionDress)
             .putBoolean("autoFashionSkip", autoFashionSkip)
+            .putBoolean("autoFish", autoFish)
             .putBoolean("alertFishing", alertFishing)
             .putBoolean("alertRouteEvents", alertRouteEvents)
             .putBoolean("autoSkipNoRate", autoSkipNoRate)
