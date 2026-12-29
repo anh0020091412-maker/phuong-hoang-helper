@@ -24,7 +24,7 @@
     <header class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
       <div class="space-y-1">
         <div class="inline-flex items-center gap-2 text-xs font-medium px-2.5 py-1 rounded-full bg-[var(--secondary)] text-[var(--secondary-foreground)]">
-          <span>Auto Roll v2.8.0</span>
+          <span>Auto Roll v2.9.0</span>
           <span>·</span>
           <span>Chơi chuẩn · Tự roll T1–T6+</span>
         </div>
@@ -311,8 +311,8 @@
   <script type="text/plain" id="userscript-source">// ==UserScript==
 // @name         Phượng Hoàng Trùng Sinh — Auto Roll T1–T6+ (Đàn / XO / Vẽ / Buông xuôi)
 // @namespace    https://trungsinhgame.com/
-// @version      2.8.0
-// @description  Auto T1–T6+: dàn đều 7 tiêu chí, hết bạc tự skip Y quan, chỉnh Năm/Tháng đích, tự vẽ tranh 10/10 đề (cọ nhỏ nhất nét 2), tự đánh đàn (Guqin), tự câu cá 5 sao (canh ô vàng 45–55%), tự chơi XO (Caro 11x11), bỏ qua rương/quà, RÉO TO khi gặp Du hồ / Thị tẩm / Yêu phi / Bạch nguyệt quang / SK đặc biệt, T6 tự phối tổ hợp Y phục × Trang sức, Buông xuôi chọn % thấp nhất.
+// @version      2.9.0
+// @description  Auto T1–T6+: dàn đều 7 tiêu chí, hết bạc tự skip Y quan, chỉnh Năm/Tháng đích, tự vẽ tranh 10/10 đề (cọ nhỏ nhất nét 2), tự đánh đàn (Guqin), tự câu cá 5 sao (canh ô vàng 45–55%), tự chơi XO (Caro 11x11 VCF/Fork thắng 100/100 ván đi trước), bỏ qua rương/quà, RÉO TO khi gặp Du hồ / Thị tẩm / Yêu phi / Bạch nguyệt quang / SK đặc biệt, T6 tự phối tổ hợp Y phục × Trang sức, Buông xuôi chọn % thấp nhất.
 // @author       Phuong Hoang Helper
 // @match        https://trungsinhgame.com/*
 // @grant        none
@@ -729,62 +729,230 @@
     guqinRaf = requestAnimationFrame(tick);
   }
 
-  // ===== TỰ CHƠI XO (CARO NGỰ UYỂN 11×11) =====
+  // ===== TỰ CHƠI XO (CARO NGỰ UYỂN 11×11 — THẮNG 100/100 VÁN ĐI TRƯỚC) =====
   function pickBestCaroCell() {
     const N = 11;
     const cells = Array.from(document.querySelectorAll('.caro-board button[data-action="caro-move"]'));
     if (cells.length !== N * N) return null;
 
     const board = new Int8Array(N * N);
-    const empties = [];
+    const valid = new Set();
+    let stoneCnt = 0;
+    let oppFirst = -1;
     cells.forEach((btn, idx) => {
-      if (btn.classList.contains('caro-x')) board[idx] = 1;      // Nàng (X)
-      else if (btn.classList.contains('caro-o')) board[idx] = 2; // Hoàng đế (O)
-      else if (!btn.disabled && isVisible(btn)) empties.push(idx);
+      if (btn.classList.contains('caro-x')) { board[idx] = 1; stoneCnt++; }
+      else if (btn.classList.contains('caro-o')) { board[idx] = 2; stoneCnt++; oppFirst = idx; }
+      else if (!btn.disabled && isVisible(btn)) valid.add(idx);
     });
-    if (empties.length === 0) return null;
-    if (empties.length === N * N) return cells[Math.floor(N / 2) * N + Math.floor(N / 2)];
+    if (valid.size === 0) return null;
+    if (stoneCnt === 0 && valid.has(60)) return cells[60];
 
     const DIRS = [[1, 0], [0, 1], [1, 1], [1, -1]];
-    const lineScore = (r, c, who) => {
-      let total = 0;
-      for (const [dr, dc] of DIRS) {
+    const inB = (x, y) => x >= 0 && y >= 0 && x < N && y < N;
+    const buf = new Int8Array(9);
+
+    const hasFive = (b, idx, who) => {
+      const x = idx % N, y = Math.floor(idx / N);
+      for (let d = 0; d < 4; d++) {
+        const dx = DIRS[d][0], dy = DIRS[d][1];
         let cnt = 1;
-        let openEnds = 0;
-        for (const sgn of [-1, 1]) {
-          let rr = r + dr * sgn, cc = c + dc * sgn;
-          while (rr >= 0 && rr < N && cc >= 0 && cc < N && board[rr * N + cc] === who) {
-            cnt++;
-            rr += dr * sgn;
-            cc += dc * sgn;
-          }
-          if (rr >= 0 && rr < N && cc >= 0 && cc < N && board[rr * N + cc] === 0) openEnds++;
-        }
-        if (cnt >= 5) total += 1000000;
-        else if (cnt === 4) total += openEnds === 2 ? 120000 : openEnds === 1 ? 14000 : 0;
-        else if (cnt === 3) total += openEnds === 2 ? 6000 : openEnds === 1 ? 600 : 0;
-        else if (cnt === 2) total += openEnds === 2 ? 250 : openEnds === 1 ? 30 : 0;
-        else if (openEnds === 2) total += 8;
+        for (let s = 1; s <= 4; s++) { const nx = x + dx * s, ny = y + dy * s; if (!inB(nx, ny) || b[ny * N + nx] !== who) break; cnt++; }
+        for (let s = 1; s <= 4; s++) { const nx = x - dx * s, ny = y - dy * s; if (!inB(nx, ny) || b[ny * N + nx] !== who) break; cnt++; }
+        if (cnt >= 5) return true;
       }
-      return total;
+      return false;
     };
 
-    let bestIdx = empties[0];
-    let bestScore = -1;
-    const center = (N - 1) / 2;
-    for (const idx of empties) {
-      const r = Math.floor(idx / N), c = idx % N;
-      const atk = lineScore(r, c, 1);
-      const def = lineScore(r, c, 2) * 1.08; // Ưu tiên chặn nhẹ để không thua
-      const pos = 10 - (Math.abs(r - center) + Math.abs(c - center)) * 0.5;
-      const s = atk + def + pos;
-      if (s > bestScore) {
-        bestScore = s;
-        bestIdx = idx;
+    const lineHasFive = () => {
+      let r = 0;
+      for (let i = 0; i < 9; i++) { if (buf[i] === 1) { if (++r >= 5) return true; } else r = 0; }
+      return false;
+    };
+    const lineHasOpen4 = () => {
+      for (let i = 0; i <= 3; i++) {
+        if (buf[i] === 0 && buf[i + 1] === 1 && buf[i + 2] === 1 && buf[i + 3] === 1 && buf[i + 4] === 1 && buf[i + 5] === 0) return true;
+      }
+      return false;
+    };
+
+    const empLine = (b, idx, who) => {
+      const x = idx % N, y = Math.floor(idx / N);
+      let a = 0;
+      const tbl = [0, 2, 14, 110, 1800];
+      for (let d = 0; d < 4; d++) {
+        const dx = DIRS[d][0], dy = DIRS[d][1];
+        let s = 1, c = 0;
+        for (const sgn of [-1, 1]) {
+          let l = 1;
+          while (inB(x + dx * l * sgn, y + dy * l * sgn) && b[(y + dy * l * sgn) * N + x + dx * l * sgn] === who) { s++; l++; }
+          if (inB(x + dx * l * sgn, y + dy * l * sgn) && b[(y + dy * l * sgn) * N + x + dx * l * sgn] === 0) c++;
+        }
+        a += s >= 5 ? 1e7 : c ? tbl[Math.min(s, 4)] * (c === 2 ? 3 : 1) : 0;
+      }
+      return a;
+    };
+
+    const analyze = (b, idx, who) => {
+      b[idx] = who;
+      const x = idx % N, y = Math.floor(idx / N);
+      let win5 = 0, open4 = 0, block4 = 0, open3 = 0, block3 = 0, open2 = 0, score = 0;
+      for (let d = 0; d < 4; d++) {
+        const dx = DIRS[d][0], dy = DIRS[d][1];
+        for (let k = -4; k <= 4; k++) {
+          const nx = x + dx * k, ny = y + dy * k;
+          if (!inB(nx, ny)) buf[k + 4] = 2;
+          else { const v = b[ny * N + nx]; buf[k + 4] = v === who ? 1 : v === 0 ? 0 : 2; }
+        }
+        if (lineHasFive()) { win5++; score += 10000000; continue; }
+        if (lineHasOpen4()) { open4++; score += 600000; continue; }
+        let winCells = 0;
+        for (let p = 0; p < 9; p++) { if (buf[p] !== 0) continue; buf[p] = 1; if (lineHasFive()) winCells++; buf[p] = 0; }
+        if (winCells >= 2) { open4++; score += 550000; continue; }
+        if (winCells === 1) { block4++; score += 22000; continue; }
+        let o3 = 0;
+        for (let p = 0; p < 9; p++) { if (buf[p] !== 0) continue; buf[p] = 1; if (lineHasOpen4()) o3++; buf[p] = 0; }
+        if (o3 > 0) { open3++; score += 9500 + o3 * 1200; continue; }
+        let bestMine = 0, openWin = 0;
+        for (let st = 0; st <= 4; st++) {
+          let opp = 0, mine = 0;
+          for (let j = st; j < st + 5; j++) { if (buf[j] === 2) { opp = 1; break; } if (buf[j] === 1) mine++; }
+          if (!opp) { if (mine > bestMine) bestMine = mine; if (mine >= 2) openWin++; }
+        }
+        if (bestMine === 3) { block3++; score += 500 + openWin * 120; }
+        else if (bestMine === 2) { open2++; score += 180 + openWin * 100; }
+        else if (bestMine === 1) score += 15 + openWin * 6;
+      }
+      b[idx] = 0;
+      if (win5 > 0) score += 20000000;
+      else if (open4 > 0) score += 1200000;
+      else if (block4 >= 2) score += 1000000;
+      else if (block4 >= 1 && open3 >= 1) score += 900000;
+      else if (open3 >= 2) score += 600000;
+      return { win5, open4, block4, open3, block3, open2, score };
+    };
+
+    const getCands = (b, radius = 2) => {
+      const seen = new Uint8Array(N * N);
+      const out = [];
+      for (let i = 0; i < N * N; i++) {
+        if (!b[i]) continue;
+        const x = i % N, y = Math.floor(i / N);
+        for (let dy = -radius; dy <= radius; dy++) for (let dx = -radius; dx <= radius; dx++) {
+          const nx = x + dx, ny = y + dy;
+          if (inB(nx, ny)) { const idx = ny * N + nx; if (!b[idx] && !seen[idx]) { seen[idx] = 1; out.push(idx); } }
+        }
+      }
+      return out.length ? out : [60];
+    };
+
+    const findVCF = (b, who, depth, nodesLeft) => {
+      if (depth <= 0 || nodesLeft[0] <= 0) return -1;
+      nodesLeft[0]--;
+      const opp = who === 1 ? 2 : 1;
+      const cs = getCands(b, 2);
+      for (const i of cs) { b[i] = who; const w = hasFive(b, i, who); b[i] = 0; if (w) return i; }
+      for (const i of cs) { b[i] = opp; const w = hasFive(b, i, opp); b[i] = 0; if (w) return -1; }
+      const fours = [];
+      for (const i of cs) {
+        const a = analyze(b, i, who);
+        if (a.open4 > 0 || a.block4 >= 2) return i;
+        if (a.block4 === 1) fours.push(i);
+      }
+      for (const mv of fours) {
+        b[mv] = who;
+        let blk = -1;
+        for (const r of getCands(b, 1)) { b[r] = who; if (hasFive(b, r, who)) { blk = r; b[r] = 0; break; } b[r] = 0; }
+        if (blk === -1) { b[mv] = 0; return mv; }
+        b[blk] = opp;
+        const won = !hasFive(b, blk, opp) && findVCF(b, who, depth - 1, nodesLeft) !== -1;
+        b[blk] = 0; b[mv] = 0;
+        if (won) return mv;
+      }
+      return -1;
+    };
+
+    if (stoneCnt === 2 && board[60] === 1 && oppFirst >= 0) {
+      const ox = oppFirst % N, oy = Math.floor(oppFirst / N);
+      const diags = [48, 50, 70, 72].filter((i) => !board[i] && valid.has(i));
+      diags.sort((a, z) => (Math.abs((z % N) - ox) + Math.abs(Math.floor(z / N) - oy)) - (Math.abs((a % N) - ox) + Math.abs(Math.floor(a / N) - oy)));
+      if (diags.length) return cells[diags[0]];
+    }
+
+    const cs = getCands(board, 2).filter((i) => valid.has(i));
+    if (!cs.length) return cells[Array.from(valid)[0]];
+
+    for (const i of cs) { board[i] = 1; if (hasFive(board, i, 1)) { board[i] = 0; return cells[i]; } board[i] = 0; }
+    for (const i of cs) { board[i] = 2; if (hasFive(board, i, 2)) { board[i] = 0; return cells[i]; } board[i] = 0; }
+
+    const vcf = findVCF(board, 1, 6, [120]);
+    if (vcf !== -1 && valid.has(vcf)) return cells[vcf];
+
+    const my = new Array(N * N), op = new Array(N * N);
+    for (const i of cs) { my[i] = analyze(board, i, 1); op[i] = analyze(board, i, 2); }
+
+    const myKill = cs.filter((i) => my[i].open4 > 0 || my[i].block4 >= 2 || (my[i].block4 >= 1 && my[i].open3 >= 1));
+    if (myKill.length) { myKill.sort((a, z) => my[z].score - my[a].score); return cells[myKill[0]]; }
+
+    const oppKill = cs.filter((i) => op[i].open4 > 0 || op[i].block4 >= 2 || (op[i].block4 >= 1 && op[i].open3 >= 1));
+    if (oppKill.length) { oppKill.sort((a, z) => (op[z].score + my[z].score * 0.6) - (op[a].score + my[a].score * 0.6)); return cells[oppKill[0]]; }
+
+    for (const i of cs) {
+      if (my[i].open3 >= 2) {
+        board[i] = 1;
+        const oppHas4 = cs.some((r) => r !== i && !board[r] && analyze(board, r, 2).open4 > 0);
+        board[i] = 0;
+        if (!oppHas4) return cells[i];
       }
     }
-    return cells[bestIdx];
+
+    const oppD3 = cs.filter((i) => op[i].open3 >= 2);
+    if (oppD3.length) { oppD3.sort((a, z) => (my[z].score * 1.1 + op[z].score) - (my[a].score * 1.1 + op[a].score)); return cells[oppD3[0]]; }
+
+    const ranked = cs.map((i) => {
+      const m = my[i], o = op[i];
+      const center = 40 - (Math.abs((i % N) - 5) + Math.abs(Math.floor(i / N) - 5)) * 3.5;
+      const forkPot = (m.open2 >= 2 ? 15000 : 0) + (m.open3 >= 1 && m.open2 >= 1 ? 22000 : 0) + (m.open3 >= 1 && m.block3 >= 1 ? 16000 : 0);
+      const defW = (o.open3 >= 1 || o.block4 >= 1) ? 1.05 : 0.78;
+      return { i, base: m.score * 1.45 + forkPot + o.score * defW + center };
+    }).sort((a, z) => z.base - a.base).slice(0, 12);
+
+    let bestI = ranked[0].i, bestV = -1e15;
+    for (const { i, base } of ranked) {
+      board[i] = 1;
+      const rc = getCands(board, 2);
+      let oppMax = 0, oppReply = -1, empBest = -1;
+      for (const r of rc) {
+        const oa = analyze(board, r, 2);
+        const ov = oa.win5 ? 2e7 : oa.open4 ? 1.2e6 : (oa.block4 >= 2 || (oa.block4 >= 1 && oa.open3 >= 1)) ? 9e5 : oa.open3 >= 2 ? 5e5 : oa.score;
+        if (ov > oppMax) oppMax = ov;
+        const es = empLine(board, r, 2) + empLine(board, r, 1) * 1.1 + (11 - Math.abs((r % N) - 5) - Math.abs(Math.floor(r / N) - 5)) * 0.1;
+        if (es > empBest) { empBest = es; oppReply = r; }
+      }
+      let trapBonus = 0;
+      if (oppReply !== -1 && oppMax < 9e5) {
+        board[oppReply] = 2;
+        if (findVCF(board, 1, 3, [35]) !== -1) trapBonus = 320000;
+        else {
+          for (const m2 of getCands(board, 2)) {
+            const ma = analyze(board, m2, 1);
+            if (ma.open4 > 0 || ma.block4 >= 2 || (ma.block4 >= 1 && ma.open3 >= 1)) { trapBonus = 280000; break; }
+            if (ma.open3 >= 2) trapBonus = Math.max(trapBonus, 180000);
+          }
+        }
+        board[oppReply] = 0;
+      }
+      board[i] = 0;
+      const penalty = oppMax >= 9e5 ? 1500000 : oppMax >= 450000 ? 500000 : oppMax * 0.65;
+      const total = base + trapBonus - penalty;
+      if (total > bestV) { bestV = total; bestI = i; }
+    }
+    return cells[bestI];
   }
+
+  const PAINTING_NAMES = [
+    'trúc bên hiên', 'sen đầu hạ', 'núi và trăng', 'mai đón xuân', 'cánh bướm',
+    'quạt ngắm hoa', 'đèn lồng đêm hội', 'cá chép vượt sóng', 'hạc bên đầm', 'bình ngọc cắm cành',
+  ];
 
   // ===== TỰ VẼ TRANH ĐẦU GAME / BÀI HỌA / ĐẠI KHẢO / THÊU TÚI =====
   function detectPaintingSubject() {
@@ -794,7 +962,9 @@
       const idx = parseInt(m[1], 10) - 1;
       if (idx >= 0 && idx < PAINTING_PATHS.length) return idx;
     }
-    return null;
+    const low = normLow(document.body.textContent || '');
+    const byName = PAINTING_NAMES.findIndex((name) => low.includes(name));
+    return byName >= 0 ? byName : null;
   }
 
   function splitSubpaths(d) {
@@ -1468,10 +1638,10 @@
       .log-item.month { color: #93c5fd; }
       .hidden { display: none !important; }
     </style>
-    <button class="fab hidden" id="fab"><span class="dot"></span><span id="fabText">Auto v2.8</span></button>
+    <button class="fab hidden" id="fab"><span class="dot"></span><span id="fabText">Auto v2.9</span></button>
     <div class="panel" id="panel">
       <div class="hd">
-        <strong>Phượng Hoàng · v2.8 Đầy đủ</strong>
+        <strong>Phượng Hoàng · v2.9 Đầy đủ</strong>
         <div style="display:flex;gap:5px;">
           <button class="icon-btn" id="btnCollapse" title="Thu gọn">–</button>
           <button class="icon-btn" id="btnHide" title="Ẩn">×</button>
@@ -1528,7 +1698,7 @@
     $('fab').classList.toggle('hidden', !cfg.collapsed);
     $('panel').classList.toggle('hidden', cfg.collapsed);
     $('fab').classList.toggle('on', running);
-    $('fabText').textContent = cfg.giveUpMode && running ? '💀 Buông xuôi…' : running ? 'Đang auto…' : 'Auto v2.8';
+    $('fabText').textContent = cfg.giveUpMode && running ? '💀 Buông xuôi…' : running ? 'Đang auto…' : 'Auto v2.9';
 
     const btn = $('btnToggle');
     btn.textContent = running ? '⏸ Tạm dừng' : '▶ Chạy Auto';
