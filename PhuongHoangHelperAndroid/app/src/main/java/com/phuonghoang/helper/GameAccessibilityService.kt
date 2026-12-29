@@ -6,6 +6,8 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Path
 import android.graphics.PathMeasure
@@ -19,8 +21,11 @@ import android.os.Handler
 import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.util.DisplayMetrics
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Toast
 
 class GameAccessibilityService : AccessibilityService() {
 
@@ -344,7 +349,7 @@ class GameAccessibilityService : AccessibilityService() {
             val r = boundsOf(n)
             val txt = combinedText(n)
             r.width() > 0 && r.height() > 0 && (n.isClickable || txt.isNotEmpty() || n.viewIdResourceName != null || n.rangeInfo != null)
-        }.sortedWith(compareBy({ boundsOf(it).top }, { boundsOf(it).left }))
+        }.sortedWith(compareBy<AccessibilityNodeInfo>({ boundsOf(it).top }, { boundsOf(it).left }))
         for (n in filtered.take(120)) {
             val r = boundsOf(n)
             val cls = n.className?.toString()?.substringAfterLast('.') ?: "?"
