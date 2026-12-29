@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Phượng Hoàng Trùng Sinh — Auto Roll T1–T6+ (Đàn / XO / Vẽ / Buông xuôi)
 // @namespace    https://trungsinhgame.com/
-// @version      2.9.0
+// @version      2.10.0
 // @description  Auto T1–T6+: dàn đều 7 tiêu chí, hết bạc tự skip Y quan, chỉnh Năm/Tháng đích, tự vẽ tranh 10/10 đề (cọ nhỏ nhất nét 2), tự đánh đàn (Guqin), tự câu cá 5 sao (canh ô vàng 45–55%), tự chơi XO (Caro 11x11 VCF/Fork thắng 100/100 ván đi trước), bỏ qua rương/quà, RÉO TO khi gặp Du hồ / Thị tẩm / Yêu phi / Bạch nguyệt quang / SK đặc biệt, T6 tự phối tổ hợp Y phục × Trang sức, Buông xuôi chọn % thấp nhất.
 // @author       Phuong Hoang Helper
 // @match        https://trungsinhgame.com/*
@@ -59,6 +59,8 @@
   let timer = null;
   let lastActionKey = '';
   let stuckCount = 0;
+  let noActivityTicks = 0;
+  let lastMonthKey = '';
   let fashionMissed = false;
   let dressState = { mode: 'pick_robe', triedRobes: new Set(), triedHairs: new Set(), robeCount: 0, pageSteps: 0 };
   let paintingBusy = false;
@@ -934,6 +936,17 @@
       return true;
     }
 
+    // Ưu tiên dự thi họa thay vì "Đứng xem để học hỏi" khi bật tự vẽ tranh (và không ở chế độ Buông xuôi)
+    if (!cfg.giveUpMode && cfg.autoPaint) {
+      const examBtn = parsed.find((x) => /nhận giấy,\s*dự thi|xin dự thi họa|thi họa để thăng phẩm/i.test(x.label));
+      if (examBtn) {
+        noActivityTicks = 0;
+        addLog(`🖌 Thi họa: Chọn "${examBtn.label.slice(0, 30)}" (sẽ tự vẽ luôn!)`, 'win');
+        examBtn.btn.click();
+        return true;
+      }
+    }
+
     if (!cfg.autoSkipNoRate) {
       stopAndNotify('Sự kiện không có lựa chọn tỉ lệ % — đã dừng theo cài đặt của bạn.');
       return true;
@@ -941,6 +954,7 @@
 
     const skipBtn = choiceBtns.find((b) => /bỏ qua|từ chối|rời đi|không|thôi|lùi lại|tránh/i.test(norm(b.textContent)));
     const pick = skipBtn || choiceBtns[choiceBtns.length - 1];
+    noActivityTicks = 0;
     addLog(`Sự kiện không có % → Bỏ qua ("${norm(pick.textContent).slice(0, 28)}")`);
     pick.click();
     return true;
@@ -1178,6 +1192,13 @@
     const monthBtn = findMonthBtn();
 
     // Kiểm tra Năm/Tháng đích (không dừng nếu đang ở chế độ Buông xuôi hoặc targetYear = 0)
+    if (cal) {
+      const mKey = `${cal.year}-${cal.month}`;
+      if (mKey !== lastMonthKey) {
+        lastMonthKey = mKey;
+        noActivityTicks = 0;
+      }
+    }
     if (
       !cfg.giveUpMode &&
       cal &&
@@ -1204,6 +1225,7 @@
         if (typeof stats.health === 'number' && stats.health < cfg.hpThreshold) {
           const treatBtn = findBtn('treat', 'medicine');
           if (treatBtn) {
+            noActivityTicks = 0;
             addLog(`T${cal.month}: HP ${stats.health} < ${cfg.hpThreshold} → Y quan`, 'heal');
             if (triggerClick(treatBtn, `treat:${cal.month}:${stats.health}`)) scheduleNext();
             return;
@@ -1215,16 +1237,35 @@
           .map((s) => ({ ...s, val: typeof stats[s.key] === 'number' ? stats[s.key] : 999, btn: findBtn(s.action, s.id) }))
           .filter((s) => s.btn);
         if (available.length > 0) {
+          noActivityTicks = 0;
           available.sort((a, b) => a.val - b.val);
           const pick = available[0];
           addLog(`T${cal.month}: ${pick.actName} (${pick.label}: ${pick.val === 999 ? '?' : pick.val})`);
           if (triggerClick(pick.btn, `act:${cal.month}:${pick.id}:${pick.val}`)) scheduleNext();
           return;
         }
+        // CHỐNG BỎ THÁNG SỚM: còn thể lực nhưng nút rèn chưa hiện -> chờ thay vì bấm +1 THÁNG!
+        noActivityTicks++;
+        if (stamina && stamina.cur > 0) {
+          if (noActivityTicks >= 8) {
+            noActivityTicks = 0;
+            stopAndNotify(`⚠ T${cal.month} còn ${stamina.cur} thể lực nhưng chưa thấy nút rèn điểm — đã tạm dừng để tránh hụt điểm.`);
+            return;
+          }
+          return scheduleNext(Math.max(cfg.delayMs, 380));
+        }
       }
     }
 
-    // 11. Hết thể lực / đổi màn -> LUÔN BẤM +1 THÁNG
+    // 11. Hết thể lực / đổi màn -> chỉ bấm +1 THÁNG khi đã chắc chắn hết thể lực
+    if (stamina && stamina.cur > 0) {
+      return scheduleNext(Math.max(cfg.delayMs, 420));
+    }
+    if (!stamina && noActivityTicks < 3) {
+      noActivityTicks++;
+      return scheduleNext(Math.max(cfg.delayMs, 420));
+    }
+    noActivityTicks = 0;
     if (monthBtn) {
       const label = cal ? `T${cal.month}` : 'Đổi màn';
       addLog(`${label}: Bấm +1 THÁNG`, 'month');
@@ -1328,10 +1369,10 @@
       .log-item.month { color: #93c5fd; }
       .hidden { display: none !important; }
     </style>
-    <button class="fab hidden" id="fab"><span class="dot"></span><span id="fabText">Auto v2.9</span></button>
+    <button class="fab hidden" id="fab"><span class="dot"></span><span id="fabText">Auto v2.10</span></button>
     <div class="panel" id="panel">
       <div class="hd">
-        <strong>Phượng Hoàng · v2.9 Đầy đủ</strong>
+        <strong>Phượng Hoàng · v2.10 Đầy đủ</strong>
         <div style="display:flex;gap:5px;">
           <button class="icon-btn" id="btnCollapse" title="Thu gọn">–</button>
           <button class="icon-btn" id="btnHide" title="Ẩn">×</button>
@@ -1388,7 +1429,7 @@
     $('fab').classList.toggle('hidden', !cfg.collapsed);
     $('panel').classList.toggle('hidden', cfg.collapsed);
     $('fab').classList.toggle('on', running);
-    $('fabText').textContent = cfg.giveUpMode && running ? '💀 Buông xuôi…' : running ? 'Đang auto…' : 'Auto v2.9';
+    $('fabText').textContent = cfg.giveUpMode && running ? '💀 Buông xuôi…' : running ? 'Đang auto…' : 'Auto v2.10';
 
     const btn = $('btnToggle');
     btn.textContent = running ? '⏸ Tạm dừng' : '▶ Chạy Auto';
