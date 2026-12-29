@@ -8,6 +8,9 @@ on:
       - '.github/workflows/android-build.yml'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 concurrency:
   group: android-apk-build
   cancel-in-progress: true
@@ -31,13 +34,54 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build Debug APK
+      - name: Decode persistent signing keystore
+        env:
+          PH_KEYSTORE_BASE64: ${{ secrets.PH_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$PH_KEYSTORE_BASE64" ]; then
+            echo "$PH_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/ph-signing.keystore"
+            echo "Decoded persistent signing keystore."
+          else
+            echo "No persistent keystore secret configured; falling back to default debug keystore."
+          fi
+
+      - name: Build Signed Debug APK
         working-directory: PhuongHoangHelperAndroid
+        env:
+          PH_KEYSTORE_PATH: ${{ runner.temp }}/ph-signing.keystore
+          PH_KEYSTORE_PASS: ${{ secrets.PH_KEYSTORE_PASS }}
+          PH_KEY_ALIAS: ${{ secrets.PH_KEY_ALIAS }}
+          PH_KEY_PASS: ${{ secrets.PH_KEY_PASS }}
         run: gradle assembleDebug --no-daemon
+
+      - name: Extract APK version
+        id: ver
+        run: |
+          VER=$(grep -oE 'versionName = "[^"]+"' PhuongHoangHelperAndroid/app/build.gradle.kts | cut -d'"' -f2)
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          cp PhuongHoangHelperAndroid/app/build/outputs/apk/debug/app-debug.apk "phuong-hoang-helper-latest.apk"
+          cp PhuongHoangHelperAndroid/app/build/outputs/apk/debug/app-debug.apk "phuong-hoang-helper-v${VER}.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: phuong-hoang-helper-debug-apk
-          path: PhuongHoangHelperAndroid/app/build/outputs/apk/debug/app-debug.apk
+          path: phuong-hoang-helper-v${{ steps.ver.outputs.version }}.apk
           retention-days: 30
+
+      - name: Publish direct-download latest Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          NOTES="Bản cập nhật Phượng Hoàng Trợ Lý v${VER} — ký bằng keystore cố định nên từ v2.2.0 trở đi tải về cài đè thẳng lên app cũ được (không cần gỡ)."
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest "phuong-hoang-helper-latest.apk" "phuong-hoang-helper-v${VER}.apk" --clobber
+            gh release edit latest --title "Phượng Hoàng Trợ Lý v${VER}" --notes "$NOTES"
+          else
+            gh release create latest "phuong-hoang-helper-latest.apk" "phuong-hoang-helper-v${VER}.apk" --title "Phượng Hoàng Trợ Lý v${VER}" --notes "$NOTES" --latest
+          fi
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/ph-signing.keystore"
