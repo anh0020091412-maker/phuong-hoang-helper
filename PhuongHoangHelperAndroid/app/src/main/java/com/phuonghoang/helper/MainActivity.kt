@@ -234,9 +234,10 @@ class MainActivity : AppCompatActivity() {
         val chkChests = makeCheck("🎁 Bỏ qua nhanh rương đồ & quà", HelperPrefs.autoSkipChests)
         val chkDress = makeCheck("T6 tự phối đồ thi Hoa khôi", HelperPrefs.autoFashionDress)
         val chkSkipCg = makeCheck("Tự bấm Skip miễn phí cảnh Hoa khôi", HelperPrefs.autoFashionSkip)
-        val chkFish = makeCheck("🎣 Có Câu cá → thông báo & dừng", HelperPrefs.alertFishing)
-        val chkRoute = makeCheck("Báo chuông Yêu phi / Bạch nguyệt quang / Đánh đàn", HelperPrefs.alertRouteEvents)
-        val chkSound = makeCheck("Chuông báo khi được sủng / câu cá", HelperPrefs.soundAlert)
+        val chkAutoFish = makeCheck("🎣 Tự hỗ trợ câu cá (canh ô vàng 45–55%)", HelperPrefs.autoFish)
+        val chkFish = makeCheck("🎣 Tắt tự câu thì réo chuông báo Câu cá", HelperPrefs.alertFishing)
+        val chkRoute = makeCheck("🔔 Réo to khi gặp Du hồ / Thị tẩm / Yêu phi / Bạch nguyệt quang / SK đặc biệt", HelperPrefs.alertRouteEvents)
+        val chkSound = makeCheck("Chuông réo + rung + thông báo nổi ưu tiên cao", HelperPrefs.soundAlert)
 
         cfgCard.addView(goldBtn("Lưu cấu hình", "#3A2218", goldSoft, gold).apply {
             setOnClickListener {
@@ -253,6 +254,7 @@ class MainActivity : AppCompatActivity() {
                 HelperPrefs.autoSkipChests = chkChests.isChecked
                 HelperPrefs.autoFashionDress = chkDress.isChecked
                 HelperPrefs.autoFashionSkip = chkSkipCg.isChecked
+                HelperPrefs.autoFish = chkAutoFish.isChecked
                 HelperPrefs.alertFishing = chkFish.isChecked
                 HelperPrefs.alertRouteEvents = chkRoute.isChecked
                 HelperPrefs.soundAlert = chkSound.isChecked
