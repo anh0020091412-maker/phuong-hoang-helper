@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Phượng Hoàng Trùng Sinh — Auto Roll T1–T6+ (Đàn / XO / Vẽ / Buông xuôi)
 // @namespace    https://trungsinhgame.com/
-// @version      2.10.0
+// @version      2.10.1
 // @description  Auto T1–T6+: dàn đều 7 tiêu chí, hết bạc tự skip Y quan, chỉnh Năm/Tháng đích, tự vẽ tranh 10/10 đề (cọ nhỏ nhất nét 2), tự đánh đàn (Guqin), tự câu cá 5 sao (canh ô vàng 45–55%), tự chơi XO (Caro 11x11 VCF/Fork thắng 100/100 ván đi trước), bỏ qua rương/quà, RÉO TO khi gặp Du hồ / Thị tẩm / Yêu phi / Bạch nguyệt quang / SK đặc biệt, T6 tự phối tổ hợp Y phục × Trang sức, Buông xuôi chọn % thấp nhất.
 // @author       Phuong Hoang Helper
 // @match        https://trungsinhgame.com/*
@@ -645,18 +645,36 @@
     'trúc bên hiên', 'sen đầu hạ', 'núi và trăng', 'mai đón xuân', 'cánh bướm',
     'quạt ngắm hoa', 'đèn lồng đêm hội', 'cá chép vượt sóng', 'hạc bên đầm', 'bình ngọc cắm cành',
   ];
+  const PAINTING_VERSES = [
+    'cành trúc thẳng', 'hoa sen mở cánh', 'trăng tròn ở xa', 'cành mai, ba đóa hoa', 'hai cánh cân xứng',
+    'chiếc quạt xòe', 'đèn lồng tròn', 'cá chép cong mình', 'hạc thanh mảnh', 'bình cổ thanh nhã',
+  ];
+  const foldVi = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase().replace(/\s+/g, ' ').trim();
 
   // ===== TỰ VẼ TRANH ĐẦU GAME / BÀI HỌA / ĐẠI KHẢO / THÊU TÚI =====
   function detectPaintingSubject() {
-    const refText = document.querySelector('.painting-reference')?.textContent || document.body.textContent || '';
-    const m = refText.match(/Đề\s*(\d+)\s*\/\s*10/i);
+    const scopeText = [
+      document.querySelector('.exam-modal')?.textContent,
+      document.querySelector('.painting-reference')?.textContent,
+      document.querySelector('.modal-content')?.textContent,
+      document.body.textContent,
+    ].filter(Boolean).join(' ');
+    const nfc = scopeText.normalize('NFC');
+    const m = nfc.match(/Đề\s*(\d+)\s*\/\s*10/i);
     if (m) {
       const idx = parseInt(m[1], 10) - 1;
       if (idx >= 0 && idx < PAINTING_PATHS.length) return idx;
     }
-    const low = normLow(document.body.textContent || '');
-    const byName = PAINTING_NAMES.findIndex((name) => low.includes(name));
-    return byName >= 0 ? byName : null;
+    const folded = foldVi(nfc);
+    const mf = folded.match(/\bde\s*(\d+)\s*\/\s*10/);
+    if (mf) {
+      const idx = parseInt(mf[1], 10) - 1;
+      if (idx >= 0 && idx < PAINTING_PATHS.length) return idx;
+    }
+    const byName = PAINTING_NAMES.findIndex((name) => folded.includes(foldVi(name)));
+    if (byName >= 0) return byName;
+    const byVerse = PAINTING_VERSES.findIndex((v) => folded.includes(foldVi(v)));
+    return byVerse >= 0 ? byVerse : null;
   }
 
   function splitSubpaths(d) {
