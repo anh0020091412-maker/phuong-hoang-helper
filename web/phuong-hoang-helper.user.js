@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Phượng Hoàng Trùng Sinh — Auto Roll T1–T6+ (Đàn / XO / Vẽ / Buông xuôi)
 // @namespace    https://trungsinhgame.com/
-// @version      2.7.0
-// @description  Auto T1–T6+: dàn đều 7 tiêu chí, hết bạc tự skip Y quan, chỉnh Năm/Tháng đích, tự vẽ tranh 10/10 đề, tự đánh đàn (Guqin), tự câu cá 5 sao (canh ô vàng 45–55%), tự chơi XO (Caro 11x11), bỏ qua rương/quà, RÉO TO khi gặp Du hồ / Thị tẩm / Yêu phi / Bạch nguyệt quang / SK đặc biệt, T6 tự phối tổ hợp Y phục × Trang sức, Buông xuôi chọn % thấp nhất.
+// @version      2.8.0
+// @description  Auto T1–T6+: dàn đều 7 tiêu chí, hết bạc tự skip Y quan, chỉnh Năm/Tháng đích, tự vẽ tranh 10/10 đề (cọ nhỏ nhất nét 2), tự đánh đàn (Guqin), tự câu cá 5 sao (canh ô vàng 45–55%), tự chơi XO (Caro 11x11), bỏ qua rương/quà, RÉO TO khi gặp Du hồ / Thị tẩm / Yêu phi / Bạch nguyệt quang / SK đặc biệt, T6 tự phối tổ hợp Y phục × Trang sức, Buông xuôi chọn % thấp nhất.
 // @author       Phuong Hoang Helper
 // @match        https://trungsinhgame.com/*
 // @grant        none
@@ -297,10 +297,21 @@
 
   function triggerClick(el, key) {
     if (key && key === lastActionKey) {
-      if (++stuckCount >= 5) {
+      stuckCount++;
+      if (stuckCount >= 5) {
         stopAndNotify('Thao tác lặp 5 lần chưa đổi màn — đã tạm dừng để kiểm tra.');
         stuckCount = 0;
         return false;
+      }
+      if (stuckCount >= 2) {
+        try {
+          const r = el.getBoundingClientRect();
+          const cx = r.left + r.width / 2;
+          const cy = r.top + r.height / 2;
+          el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: cx, clientY: cy, button: 0, buttons: 1 }));
+          el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: cx, clientY: cy, button: 0, buttons: 0 }));
+        } catch {}
+        addLog(`↻ 2 lần chưa qua màn → thử chạm lại tọa độ mới (#${stuckCount})`);
       }
     } else {
       lastActionKey = key || '';
@@ -1147,10 +1158,10 @@
       .log-item.month { color: #93c5fd; }
       .hidden { display: none !important; }
     </style>
-    <button class="fab hidden" id="fab"><span class="dot"></span><span id="fabText">Auto v2.7</span></button>
+    <button class="fab hidden" id="fab"><span class="dot"></span><span id="fabText">Auto v2.8</span></button>
     <div class="panel" id="panel">
       <div class="hd">
-        <strong>Phượng Hoàng · v2.7 Đầy đủ</strong>
+        <strong>Phượng Hoàng · v2.8 Đầy đủ</strong>
         <div style="display:flex;gap:5px;">
           <button class="icon-btn" id="btnCollapse" title="Thu gọn">–</button>
           <button class="icon-btn" id="btnHide" title="Ẩn">×</button>
@@ -1207,7 +1218,7 @@
     $('fab').classList.toggle('hidden', !cfg.collapsed);
     $('panel').classList.toggle('hidden', cfg.collapsed);
     $('fab').classList.toggle('on', running);
-    $('fabText').textContent = cfg.giveUpMode && running ? '💀 Buông xuôi…' : running ? 'Đang auto…' : 'Auto v2.7';
+    $('fabText').textContent = cfg.giveUpMode && running ? '💀 Buông xuôi…' : running ? 'Đang auto…' : 'Auto v2.8';
 
     const btn = $('btnToggle');
     btn.textContent = running ? '⏸ Tạm dừng' : '▶ Chạy Auto';
