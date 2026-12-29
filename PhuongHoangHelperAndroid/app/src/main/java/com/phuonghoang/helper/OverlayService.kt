@@ -64,9 +64,9 @@ class OverlayService : Service() {
         else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
 
     private fun appVersion(): String = try {
-        packageManager.getPackageInfo(packageName, 0).versionName ?: "2.3"
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "2.4"
     } catch (_: Exception) {
-        "2.3"
+        "2.4"
     }
 
     private fun startForegroundNotification() {
