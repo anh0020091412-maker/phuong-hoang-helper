@@ -26,6 +26,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
+import java.text.Normalizer
 
 class GameAccessibilityService : AccessibilityService() {
 
@@ -249,12 +250,12 @@ class GameAccessibilityService : AccessibilityService() {
         } catch (_: Exception) {}
     }
 
-    private fun collectNodes(root: AccessibilityNodeInfo?): List<AccessibilityNodeInfo> {
+    private fun collectNodes(root: AccessibilityNodeInfo?, maxNodes: Int = 2000): List<AccessibilityNodeInfo> {
         if (root == null) return emptyList()
         val list = mutableListOf<AccessibilityNodeInfo>()
         val stack = ArrayDeque<AccessibilityNodeInfo>()
         stack.add(root)
-        while (stack.isNotEmpty() && list.size < 600) {
+        while (stack.isNotEmpty() && list.size < maxNodes) {
             val node = stack.removeFirst()
             list.add(node)
             for (i in 0 until node.childCount) {
@@ -675,16 +676,38 @@ class GameAccessibilityService : AccessibilityService() {
         return Pair(y, m)
     }
 
+    private fun foldVi(s: String): String {
+        val nfd = Normalizer.normalize(s, Normalizer.Form.NFD)
+        return nfd.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .replace('đ', 'd').replace('Đ', 'D')
+            .lowercase()
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
     private fun readSubjectIndex(nodes: List<AccessibilityNodeInfo>): Int? {
-        val all = nodes.joinToString(" ") { combinedText(it) }
+        // Ưu tiên tìm trên văn bản đã chuẩn hóa NFC (tránh lỗi tách dấu tiếng Việt trên WebView)
+        val rawAll = nodes.joinToString(" ") { combinedText(it) }
+        val all = Normalizer.normalize(rawAll, Normalizer.Form.NFC).replace(Regex("\\s+"), " ")
         val m = Regex("Đề\\s*(\\d+)\\s*/\\s*10", RegexOption.IGNORE_CASE).find(all)
         if (m != null) {
             val idx = m.groupValues[1].toIntOrNull()?.minus(1)
             if (idx != null && idx in PaintingPaths.SUBJECTS.indices) return idx
         }
+        val folded = foldVi(all)
+        val mf = Regex("\\bde\\s*(\\d+)\\s*/\\s*10").find(folded)
+        if (mf != null) {
+            val idx = mf.groupValues[1].toIntOrNull()?.minus(1)
+            if (idx != null && idx in PaintingPaths.SUBJECTS.indices) return idx
+        }
         val lowAll = all.lowercase()
         val byName = PaintingPaths.SUBJECT_NAMES.indexOfFirst { lowAll.contains(it.lowercase()) }
-        return if (byName >= 0) byName else null
+        if (byName >= 0) return byName
+        val byFoldedName = PaintingPaths.SUBJECT_NAMES.indexOfFirst { folded.contains(foldVi(it)) }
+        if (byFoldedName >= 0) return byFoldedName
+        val byVerse = PaintingPaths.SUBJECT_VERSES.indexOfFirst { folded.contains(foldVi(it)) }
+        if (byVerse >= 0) return byVerse
+        return null
     }
 
     /**
@@ -806,12 +829,33 @@ class GameAccessibilityService : AccessibilityService() {
         return RectF(left, top, left + side, top + side)
     }
 
-    fun triggerAutoPaintNow(): Boolean {
+    private fun scrollModalUp(): Boolean {
+        val w = screenWidth().toFloat()
+        val h = screenHeight().toFloat()
+        val path = Path().apply {
+            moveTo(w * 0.5f, h * 0.36f)
+            lineTo(w * 0.5f, h * 0.74f)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 220L)
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    fun triggerAutoPaintNow(allowScrollRetry: Boolean = true): Boolean {
         if (paintingInProgress) return true
         val root = rootInActiveWindow ?: return false
-        val nodes = collectNodes(root)
+        val nodes = collectNodes(root, maxNodes = 2500)
         val subject = readSubjectIndex(nodes) ?: run {
-            emit("Chưa thấy đề vẽ tranh (Đề X/10 hoặc tên tranh) trên màn hình.")
+            if (allowScrollRetry) {
+                paintingInProgress = true
+                emit("↻ Chưa thấy dòng Đề X/10 — cuộn lên tìm đề vẽ...")
+                scrollModalUp()
+                handler.postDelayed({
+                    paintingInProgress = false
+                    triggerAutoPaintNow(allowScrollRetry = false)
+                }, 360L)
+                return true
+            }
+            emit("Chưa thấy đề vẽ tranh (Đề X/10 hoặc tên tranh) — bấm 🔍 Quét ngay màn vẽ gửi mình xem nhé.")
             return false
         }
 
