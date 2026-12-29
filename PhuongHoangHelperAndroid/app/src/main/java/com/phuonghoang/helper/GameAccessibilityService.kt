@@ -128,7 +128,7 @@ class GameAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         HelperPrefs.load(this)
         instance = this
-        emit("Đã kết nối Trợ năng (v2.6).")
+        emit("Đã kết nối Trợ năng (v2.7).")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -158,7 +158,7 @@ class GameAccessibilityService : AccessibilityService() {
         stuckHits = 0
         autoLearnedMonthX = -1f
         autoLearnedMonthY = -1f
-        emit(if (HelperPrefs.giveUpMode) "💀 Đang Buông xuôi..." else "▶ Đang chạy Auto v2.6...")
+        emit(if (HelperPrefs.giveUpMode) "💀 Đang Buông xuôi..." else "▶ Đang chạy Auto v2.7...")
         handler.removeCallbacks(loopRunnable)
         handler.post(loopRunnable)
     }
@@ -656,15 +656,21 @@ class GameAccessibilityService : AccessibilityService() {
 
     private fun readSubjectIndex(nodes: List<AccessibilityNodeInfo>): Int? {
         val all = nodes.joinToString(" ") { combinedText(it) }
-        val m = Regex("Đề\\s*(\\d+)\\s*/\\s*10", RegexOption.IGNORE_CASE).find(all) ?: return null
-        val idx = m.groupValues[1].toIntOrNull()?.minus(1) ?: return null
-        return if (idx in PaintingPaths.SUBJECTS.indices) idx else null
+        val m = Regex("Đề\\s*(\\d+)\\s*/\\s*10", RegexOption.IGNORE_CASE).find(all)
+        if (m != null) {
+            val idx = m.groupValues[1].toIntOrNull()?.minus(1)
+            if (idx != null && idx in PaintingPaths.SUBJECTS.indices) return idx
+        }
+        val lowAll = all.lowercase()
+        val byName = PaintingPaths.SUBJECT_NAMES.indexOfFirst { lowAll.contains(it.lowercase()) }
+        return if (byName >= 0) byName else null
     }
 
     /**
-     * Kéo thanh trượt độ dày nét bút (#brush-size, min=2 max=8) về mức NHỎ NHẤT.
+     * Kéo thanh trượt độ dày nét bút (#brush-size, min=2 max=8) về mức NHỎ NHẤT
+     * và gọi onDone SAU KHI cử chỉ vuốt hoàn tất (tránh xung đột với nét vẽ đầu tiên).
      */
-    private fun setSmallestBrushSize(nodes: List<AccessibilityNodeInfo>) {
+    private fun setSmallestBrushSize(nodes: List<AccessibilityNodeInfo>, onDone: () -> Unit) {
         val h = screenHeight()
         val slider = nodes.firstOrNull { n ->
             val cls = n.className?.toString().orEmpty()
@@ -676,7 +682,11 @@ class GameAccessibilityService : AccessibilityService() {
                 (n.rangeInfo != null && (desc.contains("nét") || cls.contains("SeekBar", ignoreCase = true))) ||
                 cls.contains("SeekBar", ignoreCase = true)
             )
-        } ?: return
+        }
+        if (slider == null) {
+            onDone()
+            return
+        }
 
         val minVal = slider.rangeInfo?.min ?: 2f
         try {
@@ -685,6 +695,14 @@ class GameAccessibilityService : AccessibilityService() {
             }
             slider.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, args)
         } catch (_: Exception) {}
+
+        var finished = false
+        val proceed = {
+            if (!finished) {
+                finished = true
+                handler.postDelayed(onDone, 140L)
+            }
+        }
 
         // Vuốt gesture về mép trái thanh trượt để chắc chắn WebView cập nhật range input về min (2)
         val r = boundsOf(slider)
@@ -696,13 +714,21 @@ class GameAccessibilityService : AccessibilityService() {
                 moveTo(startX, y)
                 lineTo(endX, y)
             }
-            dispatchGesture(
+            val ok = dispatchGesture(
                 GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(dragPath, 0, 150)).build(),
-                null,
-                null
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) { proceed() }
+                    override fun onCancelled(gestureDescription: GestureDescription?) { proceed() }
+                },
+                handler
             )
+            emit("🖌 Đã chỉnh cọ nhỏ nhất (nét ${minVal.toInt()})!")
+            if (!ok) proceed()
+            else handler.postDelayed(proceed, 450L) // fallback an toàn nếu callback không bắn
+        } else {
+            emit("🖌 Đã chỉnh cọ nhỏ nhất (nét ${minVal.toInt()})!")
+            proceed()
         }
-        emit("🖌 Đã chỉnh cọ nhỏ nhất (nét ${minVal.toInt()})!")
     }
 
     /**
@@ -726,7 +752,7 @@ class GameAccessibilityService : AccessibilityService() {
         // 2. Đo khoảng dọc giữa "Đề X/10" / "Tranh mẫu" và hàng công cụ "Bút" / "Xóa hết" / "Nộp tranh"
         val refBottom = nodes.firstOrNull { n ->
             val d = combinedText(n).lowercase()
-            (d.contains("tranh mẫu") || d.contains("đề ") && d.contains("/10")) && boundsOf(n).bottom > h * 0.12f
+            (d.contains("tranh mẫu") || (d.contains("đề ") && d.contains("/10"))) && boundsOf(n).bottom > h * 0.12f
         }?.let { boundsOf(it).bottom.toFloat() } ?: (h * 0.28f)
 
         val toolsTop = nodes.filter { n ->
@@ -764,42 +790,40 @@ class GameAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow ?: return false
         val nodes = collectNodes(root)
         val subject = readSubjectIndex(nodes) ?: run {
-            emit("Chưa thấy đề vẽ tranh (Đề X/10) trên màn hình.")
+            emit("Chưa thấy đề vẽ tranh (Đề X/10 hoặc tên tranh) trên màn hình.")
             return false
         }
 
         paintingInProgress = true
-        emit("🖌 Chuẩn bị vẽ Đề ${subject + 1}/10 (chọn Bút + cọ nhỏ nhất)...")
+        emit("🖌 Chuẩn bị vẽ Đề ${subject + 1}/10 (${PaintingPaths.SUBJECT_NAMES.getOrNull(subject) ?: ""})...")
 
-        // 1. Chọn lại công cụ Bút + Xóa hết nét cũ bằng chạm thật
+        // 1. Chọn lại công cụ Bút (ưu tiên ACTION_CLICK tránh lệch tọa độ)
         findButtonByText(nodes, "Bút", exact = true, minYRatio = 0.45f)?.let {
-            clickButton(it, forceGesture = true, durationMs = 80L)
+            clickButton(it, forceGesture = false, durationMs = 80L)
         }
         handler.postDelayed({
             try {
                 val nodes1 = collectNodes(rootInActiveWindow)
                 findButtonByText(nodes1, "Xóa hết", exact = true, minYRatio = 0.45f)?.let {
-                    clickButton(it, forceGesture = true, durationMs = 80L)
+                    clickButton(it, forceGesture = false, durationMs = 80L)
                 }
-                // 2. Chỉnh cọ về nhỏ nhất (#brush-size = min = 2)
+                // 2. Chỉnh cọ về nhỏ nhất (#brush-size = min = 2) rồi CHỜ callback xong mới bắt đầu vẽ
                 handler.postDelayed({
                     try {
                         val nodes2 = collectNodes(rootInActiveWindow)
-                        setSmallestBrushSize(nodes2)
-                        // 3. Quét lại khung canvas mới nhất rồi vẽ từng nét mượt
-                        handler.postDelayed({
+                        setSmallestBrushSize(nodes2) {
                             val freshNodes = collectNodes(rootInActiveWindow)
                             val rect = findPaintingCanvasRect(freshNodes)
                             drawSequential(subject, rect, submitAfter = true)
-                        }, 260L)
+                        }
                     } catch (_: Exception) {
                         paintingInProgress = false
                     }
-                }, 180L)
+                }, 200L)
             } catch (_: Exception) {
                 paintingInProgress = false
             }
-        }, 160L)
+        }, 180L)
         return true
     }
 
@@ -809,45 +833,56 @@ class GameAccessibilityService : AccessibilityService() {
         }
         if (paths.isEmpty()) {
             paintingInProgress = false
+            emit("⚠ Đề ${subject + 1}/10 chưa tạo được nét vẽ.")
             return
         }
         paintingInProgress = true
         emit("🖌 Đang vẽ Đề ${subject + 1}/10 (${paths.size} nét · cọ nhỏ nhất)...")
+        var completedCount = 0
 
-        fun sendNext(idx: Int) {
+        fun sendNext(idx: Int, retryLeft: Int = 1) {
             if (idx >= paths.size) {
                 paintingInProgress = false
-                emit("🖌 Vẽ xong Đề ${subject + 1}/10!")
-                if (submitAfter) {
+                emit("🖌 Vẽ xong Đề ${subject + 1}/10 ($completedCount/${paths.size} nét)!")
+                if (submitAfter && completedCount > 0) {
                     handler.postDelayed({
                         val submit = findButtonByText(collectNodes(rootInActiveWindow), "Nộp tranh", "Thêu xong", minYRatio = 0.50f)
-                        if (submit != null) clickButton(submit, forceGesture = true, durationMs = 95L)
+                        if (submit != null) clickButton(submit, forceGesture = false, durationMs = 95L)
                     }, 420)
                 }
                 return
             }
             val pLen = PathMeasure(paths[idx], false).length
-            val durationMs = (pLen * 0.72f).toLong().coerceIn(140L, 420L)
+            val baseDur = (pLen * 0.72f).toLong().coerceIn(130L, 420L)
+            val durationMs = if (retryLeft == 0) baseDur + 90L else baseDur
             val stroke = GestureDescription.StrokeDescription(paths[idx], 0, durationMs)
             val ok = dispatchGesture(
                 GestureDescription.Builder().addStroke(stroke).build(),
                 object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
-                        handler.postDelayed({ sendNext(idx + 1) }, 80)
+                        completedCount++
+                        handler.postDelayed({ sendNext(idx + 1, 1) }, 75L)
                     }
                     override fun onCancelled(gestureDescription: GestureDescription?) {
-                        paintingInProgress = false
-                        emit("Vẽ tranh bị hủy giữa chừng.")
+                        if (retryLeft > 0) {
+                            handler.postDelayed({ sendNext(idx, 0) }, 140L)
+                        } else {
+                            // Không dừng cả bức tranh chỉ vì 1 nét lỗi — vẽ tiếp các nét còn lại!
+                            handler.postDelayed({ sendNext(idx + 1, 1) }, 90L)
+                        }
                     }
                 },
                 handler
             )
             if (!ok) {
-                paintingInProgress = false
-                emit("Không gửi được nét vẽ (kiểm tra quyền Trợ năng).")
+                if (retryLeft > 0) {
+                    handler.postDelayed({ sendNext(idx, 0) }, 160L)
+                } else {
+                    handler.postDelayed({ sendNext(idx + 1, 1) }, 100L)
+                }
             }
         }
-        sendNext(0)
+        sendNext(0, 1)
     }
 
     /**
