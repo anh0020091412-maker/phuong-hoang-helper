@@ -21,6 +21,20 @@ object PaintingPaths {
         "Bình ngọc cắm cành"
     )
 
+    // Câu gợi ý của 10 đề (trích nguyên văn từ Wh[i].verse trong game/painting.mjs)
+    val SUBJECT_VERSES: List<String> = listOf(
+        "cành trúc thẳng",
+        "hoa sen mở cánh",
+        "trăng tròn ở xa",
+        "cành mai, ba đóa hoa",
+        "hai cánh cân xứng",
+        "chiếc quạt xòe",
+        "đèn lồng tròn",
+        "cá chép cong mình",
+        "hạc thanh mảnh",
+        "bình cổ thanh nhã"
+    )
+
     val SUBJECTS: List<List<String>> = listOf(
         listOf("M145 275 Q154 175 163 45", "M190 275 Q181 185 204 95", "M148 240 L158 241 M153 190 L162 190 M157 141 L167 143 M161 92 L171 93", "M154 183 Q111 163 90 126 M153 183 Q104 190 73 175 M160 130 Q203 109 224 69 M160 129 Q194 144 233 126", "M104 150 Q79 112 75 97 M114 160 Q83 151 67 139 M192 117 Q206 82 215 76 M195 137 Q224 155 246 151", "M194 222 Q234 193 255 177 M191 221 Q231 237 261 225"),
         listOf("M160 260 Q157 213 163 174", "M163 178 Q123 138 162 85 Q204 137 163 178 Z", "M158 178 Q103 173 97 121 Q145 124 158 178 Z", "M167 178 Q217 175 229 123 Q183 123 167 178 Z", "M155 179 Q105 204 76 162 Q121 152 155 179 Z", "M168 179 Q214 204 248 162 Q204 151 168 179 Z", "M162 246 Q119 208 79 237 Q109 267 162 246 Z", "M50 277 Q108 266 146 278 M182 278 Q228 268 275 278"),
