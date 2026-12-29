@@ -31,12 +31,24 @@ class GameAccessibilityService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var paintingInProgress = false
-    private val triedOutfits = mutableSetOf<String>()
+    private val triedRobes = mutableSetOf<String>()
+    private val triedHairs = mutableSetOf<String>()
+    private var dressMode: String = "pick_robe" // pick_robe, rewind_robe, rewind_hair, scan_hair
+    private var dressRobeCount: Int = 0
+    private var dressPageSteps: Int = 0
     private var lastTotalMonthSeen: Int = -1
     private var monthClicksInRow: Int = 0
     private var activityClicksSinceMonth: Int = 0
     private var lastStepSignature: String = ""
     private var stuckHits: Int = 0
+
+    private fun resetDressState() {
+        triedRobes.clear()
+        triedHairs.clear()
+        dressMode = "pick_robe"
+        dressRobeCount = 0
+        dressPageSteps = 0
+    }
 
     private data class StatMap(val key: String, val label: String, val actLabel: String)
 
@@ -71,7 +83,7 @@ class GameAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         HelperPrefs.load(this)
         instance = this
-        emit("Đã kết nối Trợ năng (v2.1).")
+        emit("Đã kết nối Trợ năng (v2.2).")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -92,13 +104,13 @@ class GameAccessibilityService : AccessibilityService() {
     fun startAuto() {
         HelperPrefs.load(this)
         isRunning = true
-        triedOutfits.clear()
+        resetDressState()
         lastTotalMonthSeen = -1
         monthClicksInRow = 0
         activityClicksSinceMonth = 0
         lastStepSignature = ""
         stuckHits = 0
-        emit(if (HelperPrefs.giveUpMode) "💀 Đang Buông xuôi..." else "▶ Đang chạy Auto v2.1...")
+        emit(if (HelperPrefs.giveUpMode) "💀 Đang Buông xuôi..." else "▶ Đang chạy Auto v2.2...")
         handler.removeCallbacks(loopRunnable)
         handler.post(loopRunnable)
     }
@@ -685,7 +697,7 @@ class GameAccessibilityService : AccessibilityService() {
         // 4b. Lời mời Hoa khôi (fashion-accept), màn khen (fashion-praise), màn xướng danh (fashion-next)
         if (HelperPrefs.autoFashionDress) {
             findButtonByText(nodes, "Tham gia lễ hội", exact = true, minYRatio = 0.55f)?.let {
-                triedOutfits.clear()
+                resetDressState()
                 clickButton(it)
                 emit("Hoa khôi T6: Vào phối đồ dự hội!")
                 return
@@ -704,34 +716,109 @@ class GameAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 5. Tự phối đồ Hoa khôi T6
+        // 5. Tự phối đồ Hoa khôi T6 theo tổ hợp (Y phục × Trang sức)
         if (HelperPrefs.autoFashionDress && joined.contains("phối đồ dự hội")) {
             val enterBtn = findButtonByText(nodes, "Tham gia", exact = true, minYRatio = 0.65f)
             if (enterBtn != null && enterBtn.isEnabled && joined.contains("đủ điều kiện")) {
                 clickButton(enterBtn)
-                triedOutfits.clear()
+                resetDressState()
                 emit("Hoa khôi T6: Đủ điều kiện → Tham gia!")
                 return
             }
+
             val h = screenHeight()
-            val candidates = nodes.filter { n ->
+            val robeTab = findButtonByText(nodes, "Y phục", exact = true, minYRatio = 0.35f, maxYRatio = 0.78f)
+            val hairTab = findButtonByText(nodes, "Trang sức", exact = true, minYRatio = 0.35f, maxYRatio = 0.78f)
+            val prevPage = findButtonByText(nodes, "‹", exact = true, minYRatio = 0.48f, maxYRatio = 0.90f)
+            val nextPage = findButtonByText(nodes, "›", exact = true, minYRatio = 0.48f, maxYRatio = 0.90f)
+
+            val onHairPage = joined.contains("trang sức ·")
+            val onRobePage = joined.contains("y phục ·")
+
+            val itemNodes = nodes.filter { n ->
                 val r = boundsOf(n)
                 n.isClickable && n.isEnabled && r.exactCenterY() > h * 0.45f && r.exactCenterY() < h * 0.85f &&
                     nodeText(n).isNotEmpty() &&
                     !listOf("tham gia", "rút lui", "y phục", "trang sức", "‹", "›").contains(nodeText(n).lowercase())
             }
-            val nextItem = candidates.firstOrNull { triedOutfits.add(nodeText(it)) }
-            if (nextItem != null) {
-                clickButton(nextItem)
-                emit("Hoa khôi T6: Thử đồ \"${nodeText(nextItem).take(22)}\"")
+
+            when (dressMode) {
+                "rewind_robe" -> {
+                    if (!onRobePage && robeTab != null) {
+                        clickButton(robeTab)
+                        emit("Hoa khôi T6: Về tab Y phục...")
+                        return
+                    }
+                    if (prevPage != null && prevPage.isEnabled && dressPageSteps < 5) {
+                        dressPageSteps++
+                        clickButton(prevPage)
+                        return
+                    }
+                    dressPageSteps = 0
+                    dressMode = "pick_robe"
+                }
+                "rewind_hair" -> {
+                    if (!onHairPage && hairTab != null) {
+                        clickButton(hairTab)
+                        emit("Hoa khôi T6: Sang tab Trang sức...")
+                        return
+                    }
+                    if (prevPage != null && prevPage.isEnabled && dressPageSteps < 5) {
+                        dressPageSteps++
+                        clickButton(prevPage)
+                        return
+                    }
+                    dressPageSteps = 0
+                    triedHairs.clear()
+                    dressMode = "scan_hair"
+                }
+            }
+
+            if (dressMode == "pick_robe") {
+                if (!onRobePage && robeTab != null) {
+                    clickButton(robeTab)
+                    return
+                }
+                val nextRobe = itemNodes.firstOrNull { triedRobes.add(nodeText(it)) }
+                if (nextRobe != null && dressRobeCount < 12) {
+                    dressRobeCount++
+                    dressPageSteps = 0
+                    clickButton(nextRobe)
+                    dressMode = "rewind_hair"
+                    emit("Hoa khôi T6: Thử Y phục #$dressRobeCount \"${nodeText(nextRobe).take(18)}\"")
+                    return
+                }
+                if (nextPage != null && nextPage.isEnabled && dressPageSteps < 5 && dressRobeCount < 12) {
+                    dressPageSteps++
+                    clickButton(nextPage)
+                    return
+                }
+                resetDressState()
+                alertUser("Chưa tự phối đủ cặp Y phục × Trang sức đạt chủ đề Hoa khôi.")
                 return
             }
-            val nextPage = findButtonByText(nodes, "›", exact = true, minYRatio = 0.45f, maxYRatio = 0.9f)
-            if (nextPage != null && clickButton(nextPage)) {
-                emit("Hoa khôi T6: Sang trang tủ đồ...")
+
+            if (dressMode == "scan_hair") {
+                if (!onHairPage && hairTab != null) {
+                    clickButton(hairTab)
+                    return
+                }
+                val nextHair = itemNodes.firstOrNull { triedHairs.add(nodeText(it)) }
+                if (nextHair != null && triedHairs.size <= 16) {
+                    clickButton(nextHair)
+                    emit("Hoa khôi T6: Phối Trang sức \"${nodeText(nextHair).take(18)}\"")
+                    return
+                }
+                if (nextPage != null && nextPage.isEnabled && dressPageSteps < 5 && triedHairs.size <= 16) {
+                    dressPageSteps++
+                    clickButton(nextPage)
+                    return
+                }
+                dressPageSteps = 0
+                dressMode = "rewind_robe"
+                if (robeTab != null) clickButton(robeTab)
                 return
             }
-            alertUser("Chưa tự phối đủ điều kiện Hoa khôi — hãy xem yêu cầu màu/độ xa hoa.")
             return
         }
 
