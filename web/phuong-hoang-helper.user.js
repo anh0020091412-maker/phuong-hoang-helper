@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Phượng Hoàng Trùng Sinh — Auto Roll T1–T6+ (Đàn / XO / Vẽ / Buông xuôi)
 // @namespace    https://trungsinhgame.com/
-// @version      2.5.0
-// @description  Auto T1–T6+: dàn đều 7 tiêu chí, hết bạc tự skip Y quan, chỉnh Năm/Tháng đích, tự vẽ tranh 10/10 đề, tự đánh đàn (Guqin), tự chơi XO (Caro 11x11), bỏ qua rương/quà/accept-rewards, báo chuông Câu cá / Yêu phi / Bạch nguyệt quang / gặp Hoàng đế, T6 tự phối đồ (cả fashion-accept/praise/skip-confirm), Buông xuôi chọn % thấp nhất.
+// @version      2.6.0
+// @description  Auto T1–T6+: dàn đều 7 tiêu chí, hết bạc tự skip Y quan, chỉnh Năm/Tháng đích, tự vẽ tranh 10/10 đề, tự đánh đàn (Guqin), tự chơi XO (Caro 11x11), bỏ qua rương/quà/accept-rewards, báo chuông Câu cá / Yêu phi / Bạch nguyệt quang / gặp Hoàng đế, T6 tự phối tổ hợp Y phục × Trang sức (cả fashion-accept/praise/skip-confirm), Buông xuôi chọn % thấp nhất.
 // @author       Phuong Hoang Helper
 // @match        https://trungsinhgame.com/*
 // @grant        none
@@ -58,7 +58,7 @@
   let lastActionKey = '';
   let stuckCount = 0;
   let fashionMissed = false;
-  let dressState = { phase: 'robe', tried: new Set(), pageAttempts: 0 };
+  let dressState = { mode: 'pick_robe', triedRobes: new Set(), triedHairs: new Set(), robeCount: 0, pageSteps: 0 };
   let paintingBusy = false;
   let guqinRaf = null;
   const guqinHeld = new Set();
@@ -208,7 +208,7 @@
   }
 
   function resetDressState() {
-    dressState = { phase: 'robe', tried: new Set(), pageAttempts: 0 };
+    dressState = { mode: 'pick_robe', triedRobes: new Set(), triedHairs: new Set(), robeCount: 0, pageSteps: 0 };
   }
 
   function triggerClick(el, key) {
@@ -514,7 +514,7 @@
     return true;
   }
 
-  // ===== Xử lý phối đồ Hoa khôi Tháng 6 =====
+  // ===== Xử lý phối đồ Hoa khôi Tháng 6 (tổ hợp Y phục × Trang sức) =====
   function handleFashionDress() {
     const enterBtn = findBtn('fashion-enter');
     if (enterBtn) {
@@ -524,41 +524,120 @@
       return true;
     }
 
-    const items = findAllBtns('button[data-action="fashion-outfit"]');
-    const untried = items.find((btn) => {
-      const id = btn.dataset.id || norm(btn.textContent);
-      return !dressState.tried.has(`${dressState.phase}:${id}`);
-    });
-    if (untried) {
-      const id = untried.dataset.id || norm(untried.textContent);
-      dressState.tried.add(`${dressState.phase}:${id}`);
-      addLog(`Hoa khôi T6: Thử ${dressState.phase === 'robe' ? 'y phục' : 'trang sức'} "${norm(untried.textContent).slice(0, 26)}"`);
-      untried.click();
-      return true;
-    }
+    const activeTabId = () => {
+      const robeTab = document.querySelector('button[data-action="fashion-tab"][data-id="robe"]');
+      const hairTab = document.querySelector('button[data-action="fashion-tab"][data-id="hair"]');
+      if (robeTab && (robeTab.getAttribute('aria-pressed') === 'true' || robeTab.classList.contains('active') || robeTab.classList.contains('selected'))) return 'robe';
+      if (hairTab && (hairTab.getAttribute('aria-pressed') === 'true' || hairTab.classList.contains('active') || hairTab.classList.contains('selected'))) return 'hair';
+      const firstItem = document.querySelector('button[data-action="fashion-outfit"]');
+      if (firstItem?.dataset.type === 'robe' || firstItem?.dataset.type === 'hair') return firstItem.dataset.type;
+      return 'robe';
+    };
 
-    const pageBtns = findAllBtns('button[data-action="fashion-page"]');
-    const nextPage = pageBtns.find((b) => norm(b.textContent) === '›' || /sau|next/i.test(b.getAttribute('aria-label') || ''));
-    if (nextPage && dressState.pageAttempts < 8) {
-      dressState.pageAttempts += 1;
-      addLog('Hoa khôi T6: Sang trang tủ đồ tiếp theo...');
-      nextPage.click();
-      return true;
-    }
+    const findPageBtn = (dir) => {
+      const ariaSel = dir === 'prev'
+        ? 'button[data-action="fashion-page"][aria-label="Trang trước"]:not(:disabled)'
+        : 'button[data-action="fashion-page"][aria-label="Trang sau"]:not(:disabled)';
+      const exact = document.querySelector(ariaSel);
+      if (exact && isVisible(exact)) return exact;
+      return findAllBtns('button[data-action="fashion-page"]').find((b) =>
+        dir === 'prev'
+          ? norm(b.textContent) === '‹' || /trước|prev/i.test(b.getAttribute('aria-label') || '')
+          : norm(b.textContent) === '›' || /sau|next/i.test(b.getAttribute('aria-label') || '')
+      ) || null;
+    };
 
-    if (dressState.phase === 'robe') {
-      const hairTab = findBtn('fashion-tab', 'hair');
-      if (hairTab) {
-        dressState.phase = 'hair';
-        dressState.pageAttempts = 0;
-        addLog('Hoa khôi T6: Chuyển sang tab Trang sức để phối tiếp...');
-        hairTab.click();
+    const ensureTab = (target) => {
+      if (activeTabId() === target) return true;
+      const tabBtn = findBtn('fashion-tab', target);
+      if (tabBtn) {
+        addLog(`Hoa khôi T6: Chuyển sang tab ${target === 'robe' ? 'Y phục' : 'Trang sức'}...`);
+        tabBtn.click();
+        return false;
+      }
+      return true;
+    };
+
+    const itemKey = (btn) => btn.dataset.id || norm(btn.textContent) || '__none__';
+
+    for (let guard = 0; guard < 3; guard++) {
+      if (dressState.mode === 'rewind_hair') {
+        if (!ensureTab('hair')) return true;
+        const prevBtn = findPageBtn('prev');
+        if (prevBtn && dressState.pageSteps < 6) {
+          dressState.pageSteps += 1;
+          prevBtn.click();
+          return true;
+        }
+        dressState.mode = 'scan_hair';
+        dressState.pageSteps = 0;
+        continue;
+      }
+
+      if (dressState.mode === 'scan_hair') {
+        if (!ensureTab('hair')) return true;
+        const hairs = findAllBtns('button[data-action="fashion-outfit"]');
+        const untriedHair = hairs.find((b) => !dressState.triedHairs.has(itemKey(b)));
+        if (untriedHair && dressState.triedHairs.size < 24) {
+          const key = itemKey(untriedHair);
+          dressState.triedHairs.add(key);
+          addLog(`Hoa khôi T6: Thử trang sức "${norm(untriedHair.textContent).slice(0, 24)}"`);
+          untriedHair.click();
+          return true;
+        }
+        const nextBtn = findPageBtn('next');
+        if (nextBtn && dressState.pageSteps < 8 && dressState.triedHairs.size < 24) {
+          dressState.pageSteps += 1;
+          nextBtn.click();
+          return true;
+        }
+        dressState.mode = 'rewind_robe';
+        dressState.pageSteps = 0;
+        if (!ensureTab('robe')) return true;
+        continue;
+      }
+
+      if (dressState.mode === 'rewind_robe') {
+        if (!ensureTab('robe')) return true;
+        const prevBtn = findPageBtn('prev');
+        if (prevBtn && dressState.pageSteps < 6) {
+          dressState.pageSteps += 1;
+          prevBtn.click();
+          return true;
+        }
+        dressState.mode = 'pick_robe';
+        dressState.pageSteps = 0;
+        continue;
+      }
+
+      // dressState.mode === 'pick_robe'
+      if (!ensureTab('robe')) return true;
+      if (dressState.robeCount >= 18) break;
+      const robes = findAllBtns('button[data-action="fashion-outfit"]');
+      const untriedRobe = robes.find((b) => !dressState.triedRobes.has(itemKey(b)));
+      if (untriedRobe) {
+        const key = itemKey(untriedRobe);
+        dressState.triedRobes.add(key);
+        dressState.robeCount += 1;
+        dressState.triedHairs.clear();
+        dressState.mode = 'rewind_hair';
+        dressState.pageSteps = 0;
+        addLog(`Hoa khôi T6: Thử y phục #${dressState.robeCount} "${norm(untriedRobe.textContent).slice(0, 24)}"`);
+        untriedRobe.click();
         return true;
       }
+      const nextBtn = findPageBtn('next');
+      if (nextBtn && dressState.pageSteps < 8) {
+        dressState.pageSteps += 1;
+        addLog('Hoa khôi T6: Sang trang Y phục tiếp theo...');
+        nextBtn.click();
+        return true;
+      }
+      break;
     }
 
     resetDressState();
-    stopAndNotify('Không tự phối được bộ đồ đạt chủ đề Hoa khôi — bạn hãy xem yêu cầu màu sắc / độ xa hoa nhé.');
+    stopAndNotify('Đã thử hết tổ hợp Y phục × Trang sức nhưng chưa đạt chủ đề Hoa khôi — bạn hãy kiểm tra màu sắc / độ xa hoa nhé.');
     return false;
   }
 
@@ -937,10 +1016,10 @@
       .log-item.month { color: #93c5fd; }
       .hidden { display: none !important; }
     </style>
-    <button class="fab hidden" id="fab"><span class="dot"></span><span id="fabText">Auto v2.5</span></button>
+    <button class="fab hidden" id="fab"><span class="dot"></span><span id="fabText">Auto v2.6</span></button>
     <div class="panel" id="panel">
       <div class="hd">
-        <strong>Phượng Hoàng · v2.5 Đầy đủ</strong>
+        <strong>Phượng Hoàng · v2.6 Đầy đủ</strong>
         <div style="display:flex;gap:5px;">
           <button class="icon-btn" id="btnCollapse" title="Thu gọn">–</button>
           <button class="icon-btn" id="btnHide" title="Ẩn">×</button>
@@ -995,7 +1074,7 @@
     $('fab').classList.toggle('hidden', !cfg.collapsed);
     $('panel').classList.toggle('hidden', cfg.collapsed);
     $('fab').classList.toggle('on', running);
-    $('fabText').textContent = cfg.giveUpMode && running ? '💀 Buông xuôi…' : running ? 'Đang auto…' : 'Auto v2.5';
+    $('fabText').textContent = cfg.giveUpMode && running ? '💀 Buông xuôi…' : running ? 'Đang auto…' : 'Auto v2.6';
 
     const btn = $('btnToggle');
     btn.textContent = running ? '⏸ Tạm dừng' : '▶ Chạy Auto';
