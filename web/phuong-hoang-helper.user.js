@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Phượng Hoàng Trùng Sinh — Auto Roll T1–T6+ (Đàn / XO / Vẽ / Buông xuôi)
 // @namespace    https://trungsinhgame.com/
-// @version      2.6.0
-// @description  Auto T1–T6+: dàn đều 7 tiêu chí, hết bạc tự skip Y quan, chỉnh Năm/Tháng đích, tự vẽ tranh 10/10 đề, tự đánh đàn (Guqin), tự chơi XO (Caro 11x11), bỏ qua rương/quà/accept-rewards, báo chuông Câu cá / Yêu phi / Bạch nguyệt quang / gặp Hoàng đế, T6 tự phối tổ hợp Y phục × Trang sức (cả fashion-accept/praise/skip-confirm), Buông xuôi chọn % thấp nhất.
+// @version      2.7.0
+// @description  Auto T1–T6+: dàn đều 7 tiêu chí, hết bạc tự skip Y quan, chỉnh Năm/Tháng đích, tự vẽ tranh 10/10 đề, tự đánh đàn (Guqin), tự câu cá 5 sao (canh ô vàng 45–55%), tự chơi XO (Caro 11x11), bỏ qua rương/quà, RÉO TO khi gặp Du hồ / Thị tẩm / Yêu phi / Bạch nguyệt quang / SK đặc biệt, T6 tự phối tổ hợp Y phục × Trang sức, Buông xuôi chọn % thấp nhất.
 // @author       Phuong Hoang Helper
 // @match        https://trungsinhgame.com/*
 // @grant        none
@@ -32,12 +32,14 @@
     autoPaint: true,          // Tự vẽ tranh 10/10 đề
     autoSubmitPaint: true,    // Vẽ xong tự nộp tranh
     autoGuqin: true,          // Tự chơi Đánh đàn (Guqin)
+    autoFish: true,           // Tự hỗ trợ câu cá (canh ô vàng 45–55% -> 5 sao)
     autoCaro: true,           // Tự chơi XO (Caro ngự uyển 11x11)
     autoSkipChests: true,     // Tự bỏ qua/nhận nhanh rương đồ & quà
     autoSkipNoRate: true,     // SK không có % -> tự bỏ qua
     autoFashionDress: true,   // T6 -> tự phối đồ Hoa khôi
     autoFashionSkip: true,    // Tự bấm Skip Miễn phí cảnh Hoa khôi
-    alertFishing: true,       // Gặp Câu cá -> dừng & báo chuông cho bạn tự câu
+    alertFishing: true,       // Nếu tắt tự câu cá -> réo chuông báo
+    alertSpecialEvents: true, // Réo to khi gặp Du hồ / Thị tẩm / Yêu phi / Bạch nguyệt quang / SK đặc biệt
     includeExtraStats: true,  // Dàn đều cả 7 tiêu chí (gồm Công trạng / Uy danh / Ân điển)
     soundAlert: true,         // Chuông báo
     collapsed: false,
@@ -61,6 +63,10 @@
   let dressState = { mode: 'pick_robe', triedRobes: new Set(), triedHairs: new Set(), robeCount: 0, pageSteps: 0 };
   let paintingBusy = false;
   let guqinRaf = null;
+  let fishRaf = null;
+  let lastFishClickMs = 0;
+  let titleFlashTimer = null;
+  const origDocTitle = document.title;
   const guqinHeld = new Set();
   const guqinTapped = new Set();
   const logs = [];
@@ -150,24 +156,43 @@
     return out;
   }
 
-  function beep(freq = 740, times = 2) {
+  function beep(freq = 740, times = 2, alarm = false) {
     if (!cfg.soundAlert) return;
     try {
       const ctx = new (window.AudioContext || window.webkitAudioContext)();
-      for (let i = 0; i < times; i++) {
+      const count = alarm ? Math.max(times, 5) : times;
+      const gap = alarm ? 0.2 : 0.24;
+      for (let i = 0; i < count; i++) {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.value = freq;
-        gain.gain.value = 0.08;
+        osc.type = alarm ? 'triangle' : 'sine';
+        osc.frequency.value = alarm ? (i % 2 === 0 ? freq : Math.round(freq * 1.25)) : freq;
+        gain.gain.value = alarm ? 0.16 : 0.08;
         osc.connect(gain);
         gain.connect(ctx.destination);
-        const start = ctx.currentTime + i * 0.24;
+        const start = ctx.currentTime + i * gap;
         osc.start(start);
-        osc.stop(start + 0.16);
+        osc.stop(start + (alarm ? 0.15 : 0.16));
       }
-      setTimeout(() => ctx.close(), times * 260 + 100);
+      setTimeout(() => ctx.close(), count * gap * 1000 + 250);
     } catch {}
+  }
+
+  function startTitleFlash(label) {
+    stopTitleFlash();
+    let on = false;
+    titleFlashTimer = setInterval(() => {
+      on = !on;
+      document.title = on ? `🔔 ${label} — Phượng Hoàng` : origDocTitle;
+    }, 650);
+  }
+
+  function stopTitleFlash() {
+    if (titleFlashTimer) {
+      clearInterval(titleFlashTimer);
+      titleFlashTimer = null;
+    }
+    if (document.title !== origDocTitle) document.title = origDocTitle;
   }
 
   function addLog(msg, kind = 'info') {
@@ -195,15 +220,74 @@
     guqinTapped.clear();
   }
 
-  function stopAndNotify(msg, style = 'warn', freq = 660, times = 1) {
+  function stopFishLoop() {
+    if (fishRaf) cancelAnimationFrame(fishRaf);
+    fishRaf = null;
+  }
+
+  function ensureFishLoop() {
+    if (fishRaf) return;
+    addLog('🎣 Đang tự hỗ trợ câu cá (canh ô vàng 45–55% → 5 sao)...', 'win');
+    const tick = () => {
+      if (!running || !cfg.autoFish) {
+        stopFishLoop();
+        return;
+      }
+      const inFish = document.querySelector('.lake-fishing') || document.querySelector('[data-fish-time]');
+      if (!inFish) {
+        stopFishLoop();
+        scheduleNext(350);
+        return;
+      }
+      const overlay = document.querySelector('.fishing-overlay');
+      const startBtn = document.querySelector('[data-fish-start]');
+      if (overlay && !overlay.hidden && startBtn && isVisible(startBtn)) {
+        const now = performance.now();
+        if (now - lastFishClickMs > 450) {
+          lastFishClickMs = now;
+          startBtn.click();
+          addLog('🎣 Bắt đầu / tiếp tục câu cá 30 giây!', 'win');
+        }
+        fishRaf = requestAnimationFrame(tick);
+        return;
+      }
+      const track = document.querySelector('[data-fish-track]');
+      const roller = document.querySelector('[data-fish-roller]');
+      const reelBtn = document.querySelector('[data-fish-reel]');
+      if (track && track.dataset.active === 'true' && roller && reelBtn && !reelBtn.disabled) {
+        const pos = parseFloat(roller.style.left);
+        const now = performance.now();
+        if (Number.isFinite(pos) && pos >= 46 && pos <= 54 && now - lastFishClickMs > 650) {
+          lastFishClickMs = now;
+          reelBtn.click();
+          addLog(`🎣 Giật cần chuẩn tại ${pos.toFixed(1)}% (ô vàng)!`, 'win');
+        }
+      }
+      fishRaf = requestAnimationFrame(tick);
+    };
+    fishRaf = requestAnimationFrame(tick);
+  }
+
+  function stopAndNotify(msg, style = 'warn', freq = 660, times = 1, alarm = false) {
     running = false;
     stopGuqinLoop();
+    stopFishLoop();
     if (timer) clearTimeout(timer);
     timer = null;
     addLog(msg, style === 'win' ? 'win' : 'warn');
     setAlert(msg, style);
-    beep(freq, times);
-    if (navigator.vibrate) try { navigator.vibrate(style === 'win' ? [150, 70, 150, 70, 220] : [120, 60, 120]); } catch {}
+    beep(freq, times, alarm);
+    if (alarm) {
+      startTitleFlash(msg.replace(/[^\p{L}\p{N}\s!\/·]/gu, '').trim().slice(0, 26) || 'SỰ KIỆN MỚI');
+    }
+    if (navigator.vibrate) {
+      try {
+        navigator.vibrate(alarm ? [220, 90, 220, 90, 260, 90, 320] : style === 'win' ? [150, 70, 150, 70, 220] : [120, 60, 120]);
+      } catch {}
+    }
+    if (alarm && typeof Notification === 'function' && Notification.permission === 'granted') {
+      try { new Notification('🔔 Phượng Hoàng Trợ Lý', { body: msg }); } catch {}
+    }
     renderUI();
   }
 
@@ -685,10 +769,16 @@
   function step() {
     if (!running || paintingBusy) return;
 
-    // 0a. Sự kiện CÂU CÁ -> Thông báo & dừng để bạn tự câu
-    if (cfg.alertFishing && (document.querySelector('.lake-fishing') || document.querySelector('[data-fish-time]'))) {
-      stopAndNotify('🎣 CÓ SỰ KIỆN CÂU CÁ! Mời bạn vào tự câu nhé!', 'win', 880, 3);
-      return;
+    // 0a. Sự kiện CÂU CÁ (minigame trên hồ): tự canh ô vàng 45–55% -> 5 sao, hoặc réo báo
+    if (document.querySelector('.lake-fishing') || document.querySelector('[data-fish-time]')) {
+      if (cfg.autoFish) {
+        ensureFishLoop();
+        return;
+      }
+      if (cfg.alertFishing) {
+        stopAndNotify('🎣 CÓ SỰ KIỆN CÂU CÁ! Mời bạn vào tự câu nhé!', 'win', 880, 5, true);
+        return;
+      }
     }
 
     // 0b. Tự chơi ĐÁNH ĐÀN (Guqin)
@@ -704,7 +794,7 @@
         ensureGuqinLoop();
         return;
       }
-      stopAndNotify('🎵 Gặp sự kiện Đánh đàn — bật "Tự chơi Đánh đàn" hoặc tự chơi nhé.');
+      stopAndNotify('🎵 GẶP SỰ KIỆN ĐÁNH ĐÀN! Bật "Tự chơi Đánh đàn" hoặc tự chơi nhé.', 'win', 880, 5, true);
       return;
     }
 
@@ -724,7 +814,7 @@
         }
         return scheduleNext(350);
       }
-      stopAndNotify('❌⭕ Gặp ván Caro ngự uyển — bật "Tự chơi XO" hoặc tự đánh nhé.');
+      stopAndNotify('❌⭕ Gặp ván Caro ngự uyển — bật "Tự chơi XO" hoặc tự đánh nhé.', 'warn', 760, 4, true);
       return;
     }
 
@@ -733,8 +823,45 @@
       if (cfg.autoPaint) {
         if (drawPaintingAuto(cfg.autoSubmitPaint)) return;
       } else {
-        stopAndNotify('Đang ở màn vẽ tranh — bấm nút "🖌 Tự vẽ tranh ngay" trên panel.');
+        stopAndNotify('Đang ở màn vẽ tranh — bấm nút "🖌 Tự vẽ tranh ngay" trên panel.', 'warn', 740, 3, true);
         return;
+      }
+    }
+
+    // 0e. Réo to khi gặp DU HỒ, THỊ TẨM & các sự kiện đặc biệt (dựa trên DOM modal/article thật, không đọc nhật ký)
+    if (!cfg.giveUpMode && cfg.alertSpecialEvents) {
+      if (document.querySelector('.lake-trip, .lake-ambush, .lake-dressing, .lake-reward')) {
+        stopAndNotify('🔔 SỰ KIỆN DU HỒ! Vào tự chọn / ngắm cảnh / nhận thưởng ngay!', 'win', 920, 6, true);
+        return;
+      }
+      if (document.querySelector('.imperial-night, .night-dressing, .consort-night-fullscreen, .pact-night')) {
+        stopAndNotify('🔔 SỰ KIỆN THỊ TẨM! Vào tự chơi ngay!', 'win', 960, 6, true);
+        return;
+      }
+      const activeModal = document.querySelector('#modal-root, .modal, dialog[open]');
+      if (activeModal && isVisible(activeModal)) {
+        const mt = normLow(activeModal.textContent);
+        const modalAlerts = [
+          [/triệu kiến\s*·\s*du hồ|nhận lời\s*·\s*du hồ|thích khách trên hồ|y phục du hồ|ở bên hoàng đế đêm nay/, '🔔 SỰ KIỆN DU HỒ! Vào tự quyết định ngay!'],
+          [/hoàng đế lật thẻ bài|nhận lời thị tẩm|mật lệnh\s*·\s*thân vương nhắc hẹn|kỳ ngộ\s*·\s*lệnh triệu kiến|tỵ tử thang/, '🔔 SỰ KIỆN THỊ TẨM / TRIỆU KIẾN! Vào tự chơi ngay!'],
+          [/yêu phi hoạ quốc|hoàng đế triệu kiến|ngự giá ghé thăm/, '🎉 GẶP TUYẾN YÊU PHI / HOÀNG ĐẾ!'],
+          [/bạch nguyệt quang.*(trở về|vu oan|bên hồ)/, '⚠ SỰ KIỆN BẠCH NGUYỆT QUANG! Vào tự xử lý!'],
+          [/kỳ ngộ bên rèm ngọc|một lần đặc tuyển|bí mật dưới hàng liễu/, '🔔 KỲ NGỘ ĐẶC BIỆT! Vào xem ngay!'],
+          [/sắc lập hoàng hậu|ý chỉ lập hậu|đại lễ sắc phong|chiếu chỉ sắc phong/, '👑 SẮC PHONG / LẬP HẬU! Vào tự quyết định!'],
+          [/cùng người du ngoạn thiên hạ/, '🔔 HOÀNG ĐẾ RỦ DU NGOẠN THIÊN HẠ!'],
+          [/một lời cầu hôn|mật thư ngoài cửa son|mật thư dưới gối/, '💌 SỰ KIỆN CẦU HÔN / MẬT THƯ!'],
+          [/hỏa hoạn trong cung|linh miêu trong vườn vắng|huyền thú trả thù/, '⚠ BIẾN CỐ NGUY HIỂM! Vào xử lý ngay!'],
+          [/khó sinh\s*·\s*tin từ tẩm điện|tin mừng trong cung|sinh hoàng tự|ân thưởng sau sinh/, '👶 TIN MỪNG / SINH NỞ TRONG CUNG!'],
+        ];
+        // Không réo nhầm ở màn phối đồ Hoa khôi T6
+        if (!document.querySelector('.fashion-dressing')) {
+          for (const [rx, msg] of modalAlerts) {
+            if (rx.test(mt)) {
+              stopAndNotify(msg, 'win', 920, 5, true);
+              return;
+            }
+          }
+        }
       }
     }
 
@@ -745,14 +872,14 @@
       const isFavored = /thị tẩm|rương ngọc|trở về viện/i.test(txt);
       if (isFavored && !cfg.giveUpMode) {
         fashionMissed = false;
-        stopAndNotify(`🎉 ĐƯỢC SỦNG! Thắng Hoa khôi T6 ("${txt}"). Vào nói chuyện với Hoàng đế ngay!`, 'win', 880, 3);
+        stopAndNotify(`🎉 ĐƯỢC SỦNG! Thắng Hoa khôi T6 ("${txt}"). Vào nói chuyện với Hoàng đế ngay!`, 'win', 960, 6, true);
         return;
       }
       fashionMissed = true;
       addLog(`Hoa khôi T6: KHÔNG được sủng ("${txt}")`, 'warn');
       claimBtn.click();
       if (cfg.giveUpMode) return scheduleNext(450);
-      stopAndNotify('Không được sủng ở Hoa khôi T6! Bấm nút đỏ "💀 Buông xuôi (chọn % thấp cho tự chết)" nếu muốn HP tự tụt về 0.', 'lose', 360, 2);
+      stopAndNotify('Không được sủng ở Hoa khôi T6! Bấm nút đỏ "💀 Buông xuôi (chọn % thấp cho tự chết)" nếu muốn HP tự tụt về 0.', 'lose', 360, 3, true);
       return;
     }
 
@@ -782,7 +909,7 @@
     // 4. Màn phối đồ Hoa khôi (dress)
     if (document.querySelector('.fashion-dressing')) {
       if (!cfg.autoFashionDress) {
-        stopAndNotify('Lễ hội Hoa khôi T6 đã mở phối đồ — hãy tự chọn trang phục.');
+        stopAndNotify('Lễ hội Hoa khôi T6 đã mở phối đồ — hãy tự chọn trang phục.', 'warn', 760, 3, true);
         return;
       }
       if (handleFashionDress()) scheduleNext(320);
@@ -793,7 +920,7 @@
     const fashionInvite = document.querySelector('.fashion-invitation');
     if (fashionInvite && isVisible(fashionInvite)) {
       if (!cfg.autoFashionDress) {
-        stopAndNotify('Lễ hội Hoa khôi T6 đã gửi lời mời.');
+        stopAndNotify('Lễ hội Hoa khôi T6 đã gửi lời mời.', 'warn', 760, 3, true);
         return;
       }
       const goBtn = fashionInvite.querySelector('button.primary:not(:disabled), button[data-action]:not(:disabled)');
@@ -807,7 +934,7 @@
 
     // 6. Tuyến Yêu phi / Hoàng đế triệu kiến -> ĐƯỢC SỦNG! (bỏ qua nếu đang Buông xuôi)
     if (!cfg.giveUpMode && document.querySelector('.favored-cg, .favored-question, [data-favored-cg], button[data-action="favored-choice"]')) {
-      stopAndNotify('🎉 GẶP TUYẾN YÊU PHI! Hãy vào nói chuyện với Hoàng đế!', 'win', 880, 3);
+      stopAndNotify('🎉 GẶP TUYẾN YÊU PHI! Hãy vào nói chuyện với Hoàng đế!', 'win', 960, 6, true);
       return;
     }
 
@@ -847,11 +974,15 @@
       if (cfg.giveUpMode && /kiếp này đã khép|xem kết cục/.test(low)) {
         cfg.giveUpMode = false;
         saveCfg();
-        stopAndNotify('💀 Nhân vật đã tự qua đời (về 0 HP)! Bấm "Xem kết cục" để nhận +1 điểm luân hồi.', 'win', 880, 2);
+        stopAndNotify('💀 Nhân vật đã tự qua đời (về 0 HP)! Bấm "Xem kết cục" để nhận +1 điểm luân hồi.', 'win', 880, 4, true);
         return;
       }
-      if (!cfg.giveUpMode && resumeBtn.classList.contains('imperial-pending')) {
-        stopAndNotify(`🎉 CÓ CẢNH GẶP HOÀNG ĐẾ: "${label}"! Vào tự chơi ngay!`, 'win', 880, 3);
+      // Réo to cho Du hồ / Thị tẩm / Hoàng đế / Bạch nguyệt quang / Sắc phong / Cầu hôn / Bỏ trốn / Buổi hẹn / Sinh nở
+      if (!cfg.giveUpMode && cfg.alertSpecialEvents && (
+        resumeBtn.classList.contains('imperial-pending') ||
+        /du hồ|thị tẩm|lật thẻ bài|mật lệnh|cầu hôn|mật thư|bạch nguyệt quang|yêu phi|đặc tuyển|rèm ngọc|hàng liễu|sắc phong|lập hậu|du ngoạn|hỏa hoạn|linh miêu|huyền thú|khó sinh|tin mừng|hoàng tự|ân chỉ|kim lan|buổi hẹn|thái y bẩm báo/.test(low)
+      )) {
+        stopAndNotify(`🔔 SỰ KIỆN ĐẶC BIỆT: "${label}"! Vào tự chơi ngay!`, 'win', 940, 6, true);
         return;
       }
       addLog(`Mở sự kiện chờ: "${label.slice(0, 32)}"`);
@@ -1016,10 +1147,10 @@
       .log-item.month { color: #93c5fd; }
       .hidden { display: none !important; }
     </style>
-    <button class="fab hidden" id="fab"><span class="dot"></span><span id="fabText">Auto v2.6</span></button>
+    <button class="fab hidden" id="fab"><span class="dot"></span><span id="fabText">Auto v2.7</span></button>
     <div class="panel" id="panel">
       <div class="hd">
-        <strong>Phượng Hoàng · v2.6 Đầy đủ</strong>
+        <strong>Phượng Hoàng · v2.7 Đầy đủ</strong>
         <div style="display:flex;gap:5px;">
           <button class="icon-btn" id="btnCollapse" title="Thu gọn">–</button>
           <button class="icon-btn" id="btnHide" title="Ẩn">×</button>
@@ -1049,13 +1180,15 @@
           <label><input type="checkbox" id="chkFastMonth" ${cfg.fastMonthOnly ? 'checked' : ''}> ⚡ Bấm thẳng +1 THÁNG (bỏ qua rèn luyện)</label>
           <label><input type="checkbox" id="chkPaint" ${cfg.autoPaint ? 'checked' : ''}> 🖌 Tự vẽ tranh &amp; nộp (10/10 đề)</label>
           <label><input type="checkbox" id="chkGuqin" ${cfg.autoGuqin ? 'checked' : ''}> 🎵 Tự chơi Đánh đàn (Guqin)</label>
+          <label><input type="checkbox" id="chkAutoFish" ${cfg.autoFish ? 'checked' : ''}> 🎣 Tự hỗ trợ câu cá 5 sao (ô vàng 45–55%)</label>
           <label><input type="checkbox" id="chkCaro" ${cfg.autoCaro ? 'checked' : ''}> ❌⭕ Tự chơi XO (Caro 11×11)</label>
           <label><input type="checkbox" id="chkChests" ${cfg.autoSkipChests ? 'checked' : ''}> 🎁 Bỏ qua nhanh nhận rương đồ &amp; quà</label>
-          <label><input type="checkbox" id="chkFishing" ${cfg.alertFishing ? 'checked' : ''}> 🎣 Có Câu cá → thông báo &amp; dừng</label>
+          <label><input type="checkbox" id="chkFishing" ${cfg.alertFishing ? 'checked' : ''}> 🎣 Tắt tự câu thì réo chuông báo Câu cá</label>
+          <label><input type="checkbox" id="chkSpecialEvents" ${cfg.alertSpecialEvents ? 'checked' : ''}> 🔔 Réo to: Du hồ / Thị tẩm / Yêu phi / Bạch nguyệt quang / SK lớn</label>
           <label><input type="checkbox" id="chkSkipNoRate" ${cfg.autoSkipNoRate ? 'checked' : ''}> SK không có % thì tự bỏ qua</label>
           <label><input type="checkbox" id="chkDress" ${cfg.autoFashionDress ? 'checked' : ''}> T6 tự phối đồ thi Hoa khôi</label>
           <label><input type="checkbox" id="chkSkipCg" ${cfg.autoFashionSkip ? 'checked' : ''}> Tự bấm Skip Miễn phí cảnh Hoa khôi</label>
-          <label><input type="checkbox" id="chkSound" ${cfg.soundAlert ? 'checked' : ''}> Chuông báo khi được sủng / câu cá</label>
+          <label><input type="checkbox" id="chkSound" ${cfg.soundAlert ? 'checked' : ''}> Chuông réo + nháy tiêu đề tab khi có sự kiện</label>
         </div>
         <div class="actions">
           <button class="btn-main" id="btnToggle">▶ Chạy Auto</button>
@@ -1074,7 +1207,7 @@
     $('fab').classList.toggle('hidden', !cfg.collapsed);
     $('panel').classList.toggle('hidden', cfg.collapsed);
     $('fab').classList.toggle('on', running);
-    $('fabText').textContent = cfg.giveUpMode && running ? '💀 Buông xuôi…' : running ? 'Đang auto…' : 'Auto v2.6';
+    $('fabText').textContent = cfg.giveUpMode && running ? '💀 Buông xuôi…' : running ? 'Đang auto…' : 'Auto v2.7';
 
     const btn = $('btnToggle');
     btn.textContent = running ? '⏸ Tạm dừng' : '▶ Chạy Auto';
@@ -1104,7 +1237,7 @@
 
   $('btnCollapse').onclick = () => { cfg.collapsed = true; saveCfg(); renderUI(); };
   $('fab').onclick = () => { cfg.collapsed = false; saveCfg(); renderUI(); };
-  $('btnHide').onclick = () => { running = false; stopGuqinLoop(); if (timer) clearTimeout(timer); host.style.display = 'none'; };
+  $('btnHide').onclick = () => { running = false; stopGuqinLoop(); stopFishLoop(); stopTitleFlash(); if (timer) clearTimeout(timer); host.style.display = 'none'; };
 
   $('inTargetYear').onchange = (e) => { cfg.targetYear = Math.max(0, parseInt(e.target.value, 10) || 0); saveCfg(); };
   $('inTargetMonth').onchange = (e) => { cfg.targetMonth = Math.min(12, Math.max(1, parseInt(e.target.value, 10) || 6)); saveCfg(); };
@@ -1114,9 +1247,11 @@
   $('chkFastMonth').onchange = (e) => { cfg.fastMonthOnly = e.target.checked; saveCfg(); };
   $('chkPaint').onchange = (e) => { cfg.autoPaint = e.target.checked; saveCfg(); };
   $('chkGuqin').onchange = (e) => { cfg.autoGuqin = e.target.checked; saveCfg(); };
+  $('chkAutoFish').onchange = (e) => { cfg.autoFish = e.target.checked; saveCfg(); };
   $('chkCaro').onchange = (e) => { cfg.autoCaro = e.target.checked; saveCfg(); };
   $('chkChests').onchange = (e) => { cfg.autoSkipChests = e.target.checked; saveCfg(); };
   $('chkFishing').onchange = (e) => { cfg.alertFishing = e.target.checked; saveCfg(); };
+  $('chkSpecialEvents').onchange = (e) => { cfg.alertSpecialEvents = e.target.checked; saveCfg(); };
   $('chkSkipNoRate').onchange = (e) => { cfg.autoSkipNoRate = e.target.checked; saveCfg(); };
   $('chkDress').onchange = (e) => { cfg.autoFashionDress = e.target.checked; saveCfg(); };
   $('chkSkipCg').onchange = (e) => { cfg.autoFashionSkip = e.target.checked; saveCfg(); };
@@ -1130,6 +1265,7 @@
   $('btnGiveUp').onclick = () => {
     cfg.giveUpMode = !cfg.giveUpMode;
     saveCfg();
+    stopTitleFlash();
     if (cfg.giveUpMode) {
       fashionMissed = false;
       running = true;
@@ -1145,6 +1281,7 @@
 
   $('btnToggle').onclick = () => {
     running = !running;
+    stopTitleFlash();
     if (running) {
       fashionMissed = false;
       setAlert('');
@@ -1153,6 +1290,7 @@
       step();
     } else {
       stopGuqinLoop();
+      stopFishLoop();
       if (timer) clearTimeout(timer);
       addLog('Đã tạm dừng.');
       renderUI();
