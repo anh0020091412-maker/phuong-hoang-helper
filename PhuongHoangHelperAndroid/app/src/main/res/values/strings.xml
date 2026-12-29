@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Phượng Hoàng Trợ Lý</string>
+    <string name="accessibility_service_label">Phượng Hoàng Trợ Lý T1–T6</string>
+    <string name="accessibility_service_description">Tự động đọc chữ trên màn hình game Phượng Hoàng Trùng Sinh và thao tác bấm/vẽ hợp lệ theo cấu hình của bạn. Không can thiệp dữ liệu gốc của game.</string>
+</resources>
