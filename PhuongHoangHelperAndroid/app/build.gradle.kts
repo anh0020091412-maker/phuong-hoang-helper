@@ -3,6 +3,16 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val ciKeystorePath: String? = System.getenv("PH_KEYSTORE_PATH")
+val ciKeystorePass: String? = System.getenv("PH_KEYSTORE_PASS")
+val ciKeyAlias: String? = System.getenv("PH_KEY_ALIAS")
+val ciKeyPass: String? = System.getenv("PH_KEY_PASS")
+val hasCiSigning = !ciKeystorePath.isNullOrBlank() &&
+    file(ciKeystorePath).exists() &&
+    !ciKeystorePass.isNullOrBlank() &&
+    !ciKeyAlias.isNullOrBlank() &&
+    !ciKeyPass.isNullOrBlank()
+
 android {
     namespace = "com.phuonghoang.helper"
     compileSdk = 34
@@ -11,13 +21,32 @@ android {
         applicationId = "com.phuonghoang.helper"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "2.1.0"
+        versionCode = 5
+        versionName = "2.2.0"
+    }
+
+    signingConfigs {
+        if (hasCiSigning) {
+            create("ciPersistent") {
+                storeFile = file(ciKeystorePath!!)
+                storePassword = ciKeystorePass
+                keyAlias = ciKeyAlias
+                keyPassword = ciKeyPass
+            }
+        }
     }
 
     buildTypes {
-        release {
+        getByName("debug") {
+            if (hasCiSigning) {
+                signingConfig = signingConfigs.getByName("ciPersistent")
+            }
+        }
+        getByName("release") {
             isMinifyEnabled = false
+            if (hasCiSigning) {
+                signingConfig = signingConfigs.getByName("ciPersistent")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
