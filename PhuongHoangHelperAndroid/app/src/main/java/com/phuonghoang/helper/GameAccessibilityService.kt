@@ -14,6 +14,7 @@ import android.graphics.RectF
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.VibrationEffect
@@ -49,6 +50,8 @@ class GameAccessibilityService : AccessibilityService() {
     private var lastFishTapMs: Long = 0L
     private var fishReelX: Float = -1f
     private var fishReelY: Float = -1f
+    private var autoLearnedMonthX: Float = -1f
+    private var autoLearnedMonthY: Float = -1f
 
     private fun resetDressState() {
         triedRobes.clear()
@@ -120,7 +123,7 @@ class GameAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         HelperPrefs.load(this)
         instance = this
-        emit("Đã kết nối Trợ năng (v2.3).")
+        emit("Đã kết nối Trợ năng (v2.4).")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -148,7 +151,9 @@ class GameAccessibilityService : AccessibilityService() {
         activityClicksSinceMonth = 0
         lastStepSignature = ""
         stuckHits = 0
-        emit(if (HelperPrefs.giveUpMode) "💀 Đang Buông xuôi..." else "▶ Đang chạy Auto v2.3...")
+        autoLearnedMonthX = -1f
+        autoLearnedMonthY = -1f
+        emit(if (HelperPrefs.giveUpMode) "💀 Đang Buông xuôi..." else "▶ Đang chạy Auto v2.4...")
         handler.removeCallbacks(loopRunnable)
         handler.post(loopRunnable)
     }
@@ -312,7 +317,7 @@ class GameAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun clickButton(n: AccessibilityNodeInfo?, forceGesture: Boolean = false): Boolean {
+    private fun clickButton(n: AccessibilityNodeInfo?, forceGesture: Boolean = false, durationMs: Long = 75L): Boolean {
         if (n == null || !n.isEnabled) return false
         val target = findClickableAncestor(n) ?: n
         val r = boundsOf(target)
@@ -320,14 +325,14 @@ class GameAccessibilityService : AccessibilityService() {
             return true
         }
         if (r.width() > 0 && r.height() > 0) {
-            return tapPoint(r.exactCenterX(), r.exactCenterY())
+            return tapPoint(r.exactCenterX(), r.exactCenterY(), durationMs)
         }
         return false
     }
 
-    private fun tapPoint(x: Float, y: Float): Boolean {
+    private fun tapPoint(x: Float, y: Float, durationMs: Long = 75L): Boolean {
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 55)
+        val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
@@ -472,30 +477,59 @@ class GameAccessibilityService : AccessibilityService() {
 
     private fun clickNextMonth(nodes: List<AccessibilityNodeInfo>, reason: String): Boolean {
         monthClicksInRow++
-        if (monthClicksInRow >= 8) {
+        if (monthClicksInRow >= 6) {
             monthClicksInRow = 0
-            alertUser("⚠ Đã bấm +1 THÁNG 8 lần nhưng chưa qua tháng — hãy kiểm tra xem có bảng chờ hoặc lệch vị trí (dùng tâm ghim).")
+            alertUser("⚠ Đã bấm +1 THÁNG 6 lần (kể cả quét lại tọa độ mới) nhưng chưa qua tháng — hãy kiểm tra bảng chờ hoặc ghim lại tâm nút +1 THÁNG.")
             return false
         }
+
+        // Sau 2 lần bấm chưa qua tháng -> chủ động lấy lại cây màn hình mới & cập nhật tọa độ nút +1 THÁNG
+        val activeNodes = if (monthClicksInRow >= 2) {
+            val freshRoot = rootInActiveWindow
+            if (freshRoot != null) collectNodes(freshRoot) else nodes
+        } else nodes
+
         val useGesture = (monthClicksInRow >= 2)
-        if (HelperPrefs.hasMonthPin() && useGesture) {
-            tapPoint(HelperPrefs.monthPinX, HelperPrefs.monthPinY)
-            emit("$reason (tâm ghim #$monthClicksInRow)")
+        val tapDur = if (monthClicksInRow >= 2) 110L else 75L
+
+        val freshMonthBtn = findMonthButton(activeNodes)
+        if (freshMonthBtn != null) {
+            val br = boundsOf(freshMonthBtn)
+            if (br.width() > 0 && br.height() > 0) {
+                autoLearnedMonthX = br.exactCenterX()
+                autoLearnedMonthY = br.exactCenterY()
+            }
+            if (monthClicksInRow == 2) {
+                tapPoint(autoLearnedMonthX, autoLearnedMonthY, tapDur)
+                emit("↻ 2 lần chưa qua tháng → quét lại tọa độ mới (${autoLearnedMonthX.toInt()}, ${autoLearnedMonthY.toInt()})")
+                return true
+            }
+            if (clickButton(freshMonthBtn, forceGesture = useGesture, durationMs = tapDur)) {
+                emit(if (useGesture) "$reason (tọa độ mới #$monthClicksInRow)" else reason)
+                return true
+            }
+        }
+
+        if (HelperPrefs.hasMonthPin() && monthClicksInRow <= 3) {
+            tapPoint(HelperPrefs.monthPinX, HelperPrefs.monthPinY, tapDur)
+            emit(if (monthClicksInRow == 2) "↻ 2 lần chưa qua → thử lại tâm ghim (#$monthClicksInRow)" else "$reason (tâm ghim #$monthClicksInRow)")
             return true
         }
-        val monthBtn = findMonthButton(nodes)
-        if (monthBtn != null && clickButton(monthBtn, forceGesture = useGesture)) {
-            emit(if (useGesture) "$reason (chạm thật #$monthClicksInRow)" else reason)
-            return true
-        }
-        if (HelperPrefs.hasMonthPin()) {
-            tapPoint(HelperPrefs.monthPinX, HelperPrefs.monthPinY)
-            emit("$reason (tâm ghim #$monthClicksInRow)")
-            return true
-        }
+
         val dm = resources.displayMetrics
-        tapPoint(dm.widthPixels * 0.50f, dm.heightPixels * 0.915f)
-        emit("$reason (đáy giữa #$monthClicksInRow)")
+        if (monthClicksInRow >= 3 && autoLearnedMonthX > 0f && autoLearnedMonthY > 0f && monthClicksInRow == 3) {
+            tapPoint(autoLearnedMonthX, autoLearnedMonthY, tapDur)
+            emit("↻ Quét lại tọa độ đã học (#$monthClicksInRow)")
+            return true
+        }
+
+        // Quét các mốc dọc thanh đáy giữa (dự phòng khi thanh điều hướng Android làm lệch nút)
+        val yRatios = floatArrayOf(0.915f, 0.942f, 0.885f, 0.900f)
+        val yPick = yRatios[(monthClicksInRow - 1).coerceIn(0, yRatios.lastIndex)]
+        val fx = dm.widthPixels * 0.50f
+        val fy = dm.heightPixels * yPick
+        tapPoint(fx, fy, tapDur)
+        emit(if (monthClicksInRow == 2) "↻ 2 lần chưa qua → cập nhật tọa độ đáy (${fx.toInt()}, ${fy.toInt()})" else "$reason (đáy giữa ${(yPick * 100).toInt()}% #$monthClicksInRow)")
         return true
     }
 
@@ -540,47 +574,164 @@ class GameAccessibilityService : AccessibilityService() {
     }
 
     private fun readSubjectIndex(nodes: List<AccessibilityNodeInfo>): Int? {
-        val all = nodes.joinToString(" ") { nodeText(it) }
+        val all = nodes.joinToString(" ") { combinedText(it) }
         val m = Regex("Đề\\s*(\\d+)\\s*/\\s*10", RegexOption.IGNORE_CASE).find(all) ?: return null
         val idx = m.groupValues[1].toIntOrNull()?.minus(1) ?: return null
         return if (idx in PaintingPaths.SUBJECTS.indices) idx else null
     }
 
+    /**
+     * Kéo thanh trượt độ dày nét bút (#brush-size, min=2 max=8) về mức NHỎ NHẤT.
+     */
+    private fun setSmallestBrushSize(nodes: List<AccessibilityNodeInfo>) {
+        val h = screenHeight()
+        val slider = nodes.firstOrNull { n ->
+            val cls = n.className?.toString().orEmpty()
+            val desc = combinedText(n).lowercase()
+            val r = boundsOf(n)
+            r.width() > 30 && r.height() > 12 && r.exactCenterY() > h * 0.45f && (
+                n.viewIdResourceName == "brush-size" ||
+                desc.contains("độ dày nét bút") ||
+                (n.rangeInfo != null && (desc.contains("nét") || cls.contains("SeekBar", ignoreCase = true))) ||
+                cls.contains("SeekBar", ignoreCase = true)
+            )
+        } ?: return
+
+        val minVal = slider.rangeInfo?.min ?: 2f
+        try {
+            val args = Bundle().apply {
+                putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, minVal)
+            }
+            slider.performAction(AccessibilityNodeInfo.ACTION_SET_PROGRESS, args)
+        } catch (_: Exception) {}
+
+        // Vuốt gesture về mép trái thanh trượt để chắc chắn WebView cập nhật range input về min (2)
+        val r = boundsOf(slider)
+        if (r.width() > 24 && r.height() > 0) {
+            val y = r.exactCenterY()
+            val startX = (r.left + r.width() * 0.45f).coerceIn(r.left + 10f, r.right - 6f)
+            val endX = (r.left + 8f).coerceAtLeast(1f)
+            val dragPath = Path().apply {
+                moveTo(startX, y)
+                lineTo(endX, y)
+            }
+            dispatchGesture(
+                GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(dragPath, 0, 150)).build(),
+                null,
+                null
+            )
+        }
+        emit("🖌 Đã chỉnh cọ nhỏ nhất (nét ${minVal.toInt()})!")
+    }
+
+    /**
+     * Tìm chính xác khung canvas #drawing trên màn hình Android (ưu tiên aria-label, sau đó dò hình vuông giữa Tranh mẫu và thanh công cụ).
+     */
+    private fun findPaintingCanvasRect(nodes: List<AccessibilityNodeInfo>): RectF {
+        val w = screenWidth().toFloat()
+        val h = screenHeight().toFloat()
+
+        // 1. Khớp trực tiếp aria-label "Vùng vẽ bằng cảm ứng hoặc chuột" hoặc id "drawing"
+        val direct = nodes.firstOrNull { n ->
+            val desc = combinedText(n).lowercase()
+            val r = boundsOf(n)
+            (desc.contains("vùng vẽ") || n.viewIdResourceName == "drawing") &&
+                r.width() >= w * 0.42f && r.height() >= w * 0.38f
+        }
+        if (direct != null) {
+            return RectF(boundsOf(direct))
+        }
+
+        // 2. Đo khoảng dọc giữa "Đề X/10" / "Tranh mẫu" và hàng công cụ "Bút" / "Xóa hết" / "Nộp tranh"
+        val refBottom = nodes.firstOrNull { n ->
+            val d = combinedText(n).lowercase()
+            (d.contains("tranh mẫu") || d.contains("đề ") && d.contains("/10")) && boundsOf(n).bottom > h * 0.12f
+        }?.let { boundsOf(it).bottom.toFloat() } ?: (h * 0.28f)
+
+        val toolsTop = nodes.filter { n ->
+            val d = combinedText(n).lowercase()
+            val r = boundsOf(n)
+            r.top > refBottom + 80f && r.top < h * 0.96f &&
+                (d == "bút" || d == "xóa hết" || d == "hoàn tác" || d.contains("nộp tranh") || d.contains("thêu xong"))
+        }.minOfOrNull { boundsOf(it).top.toFloat() } ?: (h * 0.78f)
+
+        // Tìm node vuông lớn nhất nằm giữa refBottom và toolsTop
+        val squareCand = nodes.mapNotNull { n ->
+            val r = boundsOf(n)
+            val rw = r.width().toFloat()
+            val rh = r.height().toFloat()
+            val cy = r.exactCenterY()
+            val isBetween = cy > refBottom && cy < toolsTop
+            val isSquare = rw >= w * 0.45f && rw <= w * 0.98f && rh >= w * 0.42f && kotlin.math.abs(rw - rh) <= rw * 0.25f
+            if (isBetween && isSquare) Pair(r, rw * rh) else null
+        }.maxByOrNull { it.second }?.first
+
+        if (squareCand != null) {
+            return RectF(squareCand)
+        }
+
+        // 3. Fallback tính toán theo khoảng trống thật giữa refBottom và toolsTop
+        val availH = (toolsTop - refBottom - 28f).coerceAtLeast(w * 0.45f)
+        val side = minOf(w * 0.84f, availH)
+        val left = (w - side) / 2f
+        val top = refBottom + ((toolsTop - refBottom) - side) / 2f
+        return RectF(left, top, left + side, top + side)
+    }
+
     fun triggerAutoPaintNow(): Boolean {
+        if (paintingInProgress) return true
         val root = rootInActiveWindow ?: return false
         val nodes = collectNodes(root)
         val subject = readSubjectIndex(nodes) ?: run {
             emit("Chưa thấy đề vẽ tranh (Đề X/10) trên màn hình.")
             return false
         }
-        // Chọn lại công cụ Bút nếu đang có nút Bút
-        findButtonByText(nodes, "Bút", exact = true, minYRatio = 0.50f)?.let {
-            clickButton(it)
+
+        paintingInProgress = true
+        emit("🖌 Chuẩn bị vẽ Đề ${subject + 1}/10 (chọn Bút + cọ nhỏ nhất)...")
+
+        // 1. Chọn lại công cụ Bút + Xóa hết nét cũ bằng chạm thật
+        findButtonByText(nodes, "Bút", exact = true, minYRatio = 0.45f)?.let {
+            clickButton(it, forceGesture = true, durationMs = 80L)
         }
-        val drawNode = nodes.firstOrNull {
-            nodeText(it).lowercase().contains("vùng vẽ") || it.viewIdResourceName == "drawing"
-        }
-        val rect = if (drawNode != null) {
-            Rect().also { drawNode.getBoundsInScreen(it) }.let { RectF(it) }
-        } else {
-            val dm = resources.displayMetrics
-            val side = dm.widthPixels * 0.82f
-            val left = (dm.widthPixels - side) / 2f
-            val top = dm.heightPixels * 0.34f
-            RectF(left, top, left + side, top + side)
-        }
-        handler.postDelayed({ drawSequential(subject, rect, submitAfter = true) }, 140)
+        handler.postDelayed({
+            try {
+                val nodes1 = collectNodes(rootInActiveWindow)
+                findButtonByText(nodes1, "Xóa hết", exact = true, minYRatio = 0.45f)?.let {
+                    clickButton(it, forceGesture = true, durationMs = 80L)
+                }
+                // 2. Chỉnh cọ về nhỏ nhất (#brush-size = min = 2)
+                handler.postDelayed({
+                    try {
+                        val nodes2 = collectNodes(rootInActiveWindow)
+                        setSmallestBrushSize(nodes2)
+                        // 3. Quét lại khung canvas mới nhất rồi vẽ từng nét mượt
+                        handler.postDelayed({
+                            val freshNodes = collectNodes(rootInActiveWindow)
+                            val rect = findPaintingCanvasRect(freshNodes)
+                            drawSequential(subject, rect, submitAfter = true)
+                        }, 260L)
+                    } catch (_: Exception) {
+                        paintingInProgress = false
+                    }
+                }, 180L)
+            } catch (_: Exception) {
+                paintingInProgress = false
+            }
+        }, 160L)
         return true
     }
 
     private fun drawSequential(subject: Int, rect: RectF, submitAfter: Boolean) {
-        if (paintingInProgress) return
         val paths = PaintingPaths.buildStrokePaths(subject, rect).filter {
             PathMeasure(it, false).length > 1f
         }
-        if (paths.isEmpty()) return
+        if (paths.isEmpty()) {
+            paintingInProgress = false
+            return
+        }
         paintingInProgress = true
-        emit("🖌 Đang vẽ Đề ${subject + 1}/10 (${paths.size} nét)...")
+        emit("🖌 Đang vẽ Đề ${subject + 1}/10 (${paths.size} nét · cọ nhỏ nhất)...")
 
         fun sendNext(idx: Int) {
             if (idx >= paths.size) {
@@ -588,20 +739,20 @@ class GameAccessibilityService : AccessibilityService() {
                 emit("🖌 Vẽ xong Đề ${subject + 1}/10!")
                 if (submitAfter) {
                     handler.postDelayed({
-                        val submit = findButtonByText(collectNodes(rootInActiveWindow), "Nộp tranh", "Thêu xong", minYRatio = 0.55f)
-                        if (submit != null) clickButton(submit)
-                    }, 350)
+                        val submit = findButtonByText(collectNodes(rootInActiveWindow), "Nộp tranh", "Thêu xong", minYRatio = 0.50f)
+                        if (submit != null) clickButton(submit, forceGesture = true, durationMs = 95L)
+                    }, 420)
                 }
                 return
             }
             val pLen = PathMeasure(paths[idx], false).length
-            val durationMs = (pLen * 0.45f).toLong().coerceIn(90L, 280L)
+            val durationMs = (pLen * 0.72f).toLong().coerceIn(140L, 420L)
             val stroke = GestureDescription.StrokeDescription(paths[idx], 0, durationMs)
             val ok = dispatchGesture(
                 GestureDescription.Builder().addStroke(stroke).build(),
                 object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
-                        handler.postDelayed({ sendNext(idx + 1) }, 50)
+                        handler.postDelayed({ sendNext(idx + 1) }, 80)
                     }
                     override fun onCancelled(gestureDescription: GestureDescription?) {
                         paintingInProgress = false
@@ -699,12 +850,19 @@ class GameAccessibilityService : AccessibilityService() {
         return clickButton(target)
     }
 
+    private fun shouldForceGesture(sig: String): Boolean =
+        sig == lastStepSignature && stuckHits >= 1
+
     private fun checkStuckSignature(sig: String): Boolean {
         if (sig == lastStepSignature) {
             stuckHits++
-            if (stuckHits >= 8) {
+            if (stuckHits == 2) {
+                emit("↻ Bấm 2 lần chưa qua màn ($sig) → quét lại tọa độ mới!")
+                return false
+            }
+            if (stuckHits >= 6) {
                 stuckHits = 0
-                alertUser("⚠ Thao tác lặp 8 lần không đổi màn ($sig) — đã tạm dừng để an toàn.")
+                alertUser("⚠ Đã bấm lặp 6 lần (kể cả quét lại tọa độ mới) nhưng chưa qua màn ($sig) — đã tạm dừng để bạn kiểm tra.")
                 return true
             }
         } else {
@@ -896,8 +1054,12 @@ class GameAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 2. Tự vẽ tranh (Đề X/10)
-        if (HelperPrefs.autoPaint && joined.contains("tranh mẫu") && readSubjectIndex(nodes) != null) {
+        // 2. Tự vẽ tranh (Đề X/10) — tự chỉnh cọ nhỏ nhất + quét khung canvas thật
+        val isPaintScreen = joinedDesc.contains("tranh mẫu") ||
+            joinedDesc.contains("giấy họa") ||
+            joinedDesc.contains("khung thêu") ||
+            joinedDesc.contains("vùng vẽ")
+        if (HelperPrefs.autoPaint && isPaintScreen && readSubjectIndex(nodes) != null) {
             triggerAutoPaintNow()
             return
         }
@@ -1144,8 +1306,10 @@ class GameAccessibilityService : AccessibilityService() {
         if (choiceNodes.isNotEmpty()) {
             val pick = if (HelperPrefs.giveUpMode) choiceNodes.minByOrNull { it.second }!!
             else choiceNodes.maxByOrNull { it.second }!!
-            if (checkStuckSignature("choice:${pick.second}")) return
-            clickButton(pick.first)
+            val sig = "choice:${pick.second}"
+            val force = shouldForceGesture(sig)
+            if (checkStuckSignature(sig)) return
+            clickButton(pick.first, forceGesture = force, durationMs = if (force) 105L else 75L)
             emit(if (HelperPrefs.giveUpMode) "💀 Buông xuôi: Chọn ${pick.second}%" else "Sự kiện: Chọn ${pick.second}% cao nhất")
             return
         }
@@ -1159,8 +1323,10 @@ class GameAccessibilityService : AccessibilityService() {
                 minYRatio = 0.35f,
                 preferBottom = true
             )?.let {
-                if (checkStuckSignature("skip:${nodeText(it)}")) return
-                clickButton(it)
+                val sig = "skip:${nodeText(it)}"
+                val force = shouldForceGesture(sig)
+                if (checkStuckSignature(sig)) return
+                clickButton(it, forceGesture = force, durationMs = if (force) 105L else 75L)
                 emit("SK không % → Bỏ qua: \"${nodeText(it).take(22)}\"")
                 return
             }
@@ -1184,8 +1350,10 @@ class GameAccessibilityService : AccessibilityService() {
                 preferBottom = true
             )
             if (chestBtn != null) {
-                if (checkStuckSignature("skipbox:${nodeText(chestBtn)}")) return
-                if (clickButton(chestBtn)) {
+                val sig = "skipbox:${nodeText(chestBtn)}"
+                val force = shouldForceGesture(sig)
+                if (checkStuckSignature(sig)) return
+                if (clickButton(chestBtn, forceGesture = force, durationMs = if (force) 105L else 75L)) {
                     emit("Bỏ qua nhanh: \"${nodeText(chestBtn).take(24)}\"")
                     return
                 }
