@@ -355,7 +355,7 @@ class GameAccessibilityService : AccessibilityService() {
                 if (n.isClickable) append('C')
                 if (n.isEnabled) append('E') else append('D')
                 if (n.isSelected) append('S')
-                if (n.rangeInfo != null) append("R(${n.rangeInfo.min.toInt()}..${n.rangeInfo.max.toInt()})")
+                n.rangeInfo?.let { append("R(${it.min.toInt()}..${it.max.toInt()})") }
             }
             sb.append("[$flags] $cls ")
             if (id.isNotEmpty()) sb.append("#$id ")
