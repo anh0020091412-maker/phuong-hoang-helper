@@ -31,6 +31,9 @@ class GameAccessibilityService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var paintingInProgress = false
     private val triedOutfits = mutableSetOf<String>()
+    private var lastMonthSeen: Int = -1
+    private var monthClicksInRow: Int = 0
+    private var activityClicksSinceMonth: Int = 0
 
     private data class StatMap(val key: String, val label: String, val actLabel: String)
 
@@ -155,9 +158,10 @@ class GameAccessibilityService : AccessibilityService() {
     }
 
     private fun screenHeight(): Int = resources.displayMetrics.heightPixels.coerceAtLeast(1)
+    private fun screenWidth(): Int = resources.displayMetrics.widthPixels.coerceAtLeast(1)
 
     /**
-     * Chỉ coi là NÚT BẤM THẬT nếu bản thân node (hoặc cha gần nhất <= 2 cấp) là clickable hoặc có className là Button.
+     * Chỉ coi là NÚT BẤM THẬT nếu bản thân node (hoặc cha gần nhất <= 4 cấp) là clickable hoặc có className là Button.
      * Giúp loại bỏ hoàn toàn nhãn chỉ số & số điểm tĩnh ở phía trên màn hình!
      */
     private fun findClickableAncestor(n: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -166,7 +170,7 @@ class GameAccessibilityService : AccessibilityService() {
         if (cls.contains("Button", ignoreCase = true) && n.isEnabled) return n
         var cur = n.parent
         var depth = 0
-        while (cur != null && depth < 2) {
+        while (cur != null && depth < 4) {
             if (cur.isClickable && cur.isEnabled) return cur
             val pCls = cur.className?.toString().orEmpty()
             if (pCls.contains("Button", ignoreCase = true) && cur.isEnabled) return cur
@@ -176,11 +180,13 @@ class GameAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun clickButton(n: AccessibilityNodeInfo?): Boolean {
+    private fun clickButton(n: AccessibilityNodeInfo?, forceGesture: Boolean = false): Boolean {
         if (n == null || !n.isEnabled) return false
         val target = findClickableAncestor(n) ?: n
-        if (target.isClickable && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
         val r = boundsOf(target)
+        if (!forceGesture && target.isClickable && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true
+        }
         if (r.width() > 0 && r.height() > 0) {
             return tapPoint(r.exactCenterX(), r.exactCenterY())
         }
@@ -271,23 +277,64 @@ class GameAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Tìm riêng NÚT +1 THÁNG ở thanh đáy (y > 76% màn hình). Tuyệt đối không khớp nhãn "Tháng 1" ở đầu màn hình!
+     * Đọc thể lực hiện tại từ dòng "X trên 5 thể lực" hoặc "X/5".
+     */
+    private fun readStamina(nodes: List<AccessibilityNodeInfo>): Int? {
+        for (n in nodes) {
+            val full = combinedText(n).lowercase()
+            if (!full.contains("thể lực") && !full.contains("/5") && !full.contains("trên 5")) continue
+            val m1 = Regex("(\\d+)\\s*trên\\s*5").find(full)
+            if (m1 != null) return m1.groupValues[1].toIntOrNull()
+            val m2 = Regex("(\\d+)\\s*/\\s*5").find(full)
+            if (m2 != null) return m2.groupValues[1].toIntOrNull()
+        }
+        return null
+    }
+
+    /**
+     * Tìm riêng NÚT +1 THÁNG ở thanh đáy (y >= 72% màn hình).
+     * Dự phòng 2: nút nằm chính giữa thanh đáy (theo CSS .bottom-nav: 1fr 1fr 19% 1fr 1fr).
      */
     private fun findMonthButton(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
-        return findButtonByText(
+        val byText = findButtonByText(
             nodes,
             "qua một tháng", "+1 tháng", "+1", "tháng",
             exact = false,
-            minYRatio = 0.76f,
+            minYRatio = 0.72f,
             maxYRatio = 1.0f,
             preferBottom = true
         )
+        if (byText != null) return byText
+
+        val h = screenHeight()
+        val w = screenWidth()
+        val centerCandidates = nodes.mapNotNull { n ->
+            if (!n.isEnabled) return@mapNotNull null
+            val clickable = findClickableAncestor(n) ?: return@mapNotNull null
+            val r = boundsOf(clickable)
+            if (r.width() <= 0 || r.height() <= 0) return@mapNotNull null
+            val cx = r.exactCenterX()
+            val cy = r.exactCenterY()
+            val isBottomCenter = cx in (w * 0.36f)..(w * 0.64f) &&
+                cy >= h * 0.78f &&
+                r.width() <= w * 0.32f &&
+                r.height() <= h * 0.16f
+            if (isBottomCenter) Pair(clickable, r.centerY()) else null
+        }
+        return centerCandidates.maxByOrNull { it.second }?.first
     }
 
     private fun clickNextMonth(nodes: List<AccessibilityNodeInfo>, reason: String): Boolean {
+        monthClicksInRow++
+        val useGesture = (monthClicksInRow >= 2)
+        if (HelperPrefs.hasMonthPin() && monthClicksInRow >= 2) {
+            tapPoint(HelperPrefs.monthPinX, HelperPrefs.monthPinY)
+            emit("$reason (tâm ghim)")
+            return true
+        }
         val monthBtn = findMonthButton(nodes)
-        if (monthBtn != null && clickButton(monthBtn)) {
-            emit(reason)
+        if (monthBtn != null && clickButton(monthBtn, forceGesture = useGesture)) {
+            emit(if (useGesture) "$reason (chạm thật)" else reason)
             return true
         }
         if (HelperPrefs.hasMonthPin()) {
@@ -295,7 +342,11 @@ class GameAccessibilityService : AccessibilityService() {
             emit("$reason (tâm ghim)")
             return true
         }
-        return false
+        // Fallback cuối theo đúng tỉ lệ CSS .bottom-nav của game (giữa đáy ~91.5%)
+        val dm = resources.displayMetrics
+        tapPoint(dm.widthPixels * 0.50f, dm.heightPixels * 0.915f)
+        emit("$reason (đáy giữa)")
+        return true
     }
 
     /**
@@ -512,8 +563,13 @@ class GameAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 8. Kiểm tra Năm/Tháng đích
+        // 8. Kiểm tra Năm/Tháng đích & reset bộ đếm khi sang tháng mới
         val ym = readYearMonth(nodes)
+        if (ym != null && ym.second != lastMonthSeen) {
+            lastMonthSeen = ym.second
+            monthClicksInRow = 0
+            activityClicksSinceMonth = 0
+        }
         if (!HelperPrefs.giveUpMode && ym != null && HelperPrefs.targetYear > 0) {
             val (y, m) = ym
             if (y > HelperPrefs.targetYear || (y == HelperPrefs.targetYear && m > HelperPrefs.targetMonth)) {
@@ -529,12 +585,20 @@ class GameAccessibilityService : AccessibilityService() {
             }
         }
 
+        // 9b. Nếu thể lực đã về 0 (hoặc đã bấm đủ 5 lượt rèn trong tháng) -> BẤM +1 THÁNG NGAY!
+        val stamina = readStamina(nodes)
+        if (stamina == 0 || activityClicksSinceMonth >= 5) {
+            clickNextMonth(nodes, "Hết thể lực → +1 THÁNG")
+            return
+        }
+
         // 10. HP < 40 -> bấm NÚT Y quan ở phía dưới (nếu khóa/hết bạc tự bỏ qua!)
         val hp = findStatValue(nodes, "sức khỏe")
         if (hp != null && hp < HelperPrefs.hpThreshold) {
             val treatBtn = findActivityButton(nodes, "Y quan")
             if (treatBtn != null && clickButton(treatBtn)) {
-                emit("HP $hp < ${HelperPrefs.hpThreshold} → Y quan")
+                activityClicksSinceMonth++
+                emit("HP $hp < ${HelperPrefs.hpThreshold} → Y quan ($activityClicksSinceMonth/5)")
                 return
             } else {
                 emit("Hết bạc / Y quan khóa → bỏ qua, rèn tiếp!")
@@ -553,12 +617,13 @@ class GameAccessibilityService : AccessibilityService() {
         if (candidates.isNotEmpty()) {
             val pick = candidates.minByOrNull { it.second }!!
             if (clickButton(pick.third)) {
-                emit("Rèn ${pick.first.actLabel} (${pick.first.label}: ${if (pick.second == 999) "?" else pick.second})")
+                activityClicksSinceMonth++
+                emit("Rèn ${pick.first.actLabel} (${pick.first.label}: ${if (pick.second == 999) "?" else pick.second}) · $activityClicksSinceMonth/5")
                 return
             }
         }
 
-        // 12. Hết thể lực / đổi màn -> bấm NÚT +1 THÁNG ở thanh đáy (hoặc tâm ghim dự phòng)
+        // 12. Hết thể lực / đổi màn -> bấm NÚT +1 THÁNG ở thanh đáy (hoặc tâm ghim / đáy giữa)
         clickNextMonth(nodes, "Hết thể lực → +1 THÁNG")
     }
 }
