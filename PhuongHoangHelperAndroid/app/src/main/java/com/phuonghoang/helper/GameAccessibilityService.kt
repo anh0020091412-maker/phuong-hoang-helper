@@ -59,6 +59,7 @@ class GameAccessibilityService : AccessibilityService() {
     private var autoLearnedMonthX: Float = -1f
     private var autoLearnedMonthY: Float = -1f
     private var noActivityTicks: Int = 0
+    private var adDetectedTicks: Int = 0
 
     private fun resetDressState() {
         triedRobes.clear()
@@ -130,7 +131,7 @@ class GameAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         HelperPrefs.load(this)
         instance = this
-        emit("Đã kết nối Trợ năng (v2.8).")
+        emit("Đã kết nối Trợ năng (v2.9).")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -161,7 +162,8 @@ class GameAccessibilityService : AccessibilityService() {
         autoLearnedMonthX = -1f
         autoLearnedMonthY = -1f
         noActivityTicks = 0
-        emit(if (HelperPrefs.giveUpMode) "💀 Đang Buông xuôi..." else "▶ Đang chạy Auto v2.8...")
+        adDetectedTicks = 0
+        emit(if (HelperPrefs.giveUpMode) "💀 Đang Buông xuôi..." else "▶ Đang chạy Auto v2.9...")
         handler.removeCallbacks(loopRunnable)
         handler.post(loopRunnable)
     }
@@ -400,9 +402,153 @@ class GameAccessibilityService : AccessibilityService() {
         return null
     }
 
+    // ===== NHẬN BIẾT & NÉ QUẢNG CÁO (AdMob / Unity / AppLovin / IronSource / Pangle / nút Xem QC) =====
+    private val AD_ID_KEYWORDS = listOf(
+        "ad_view", "adview", "ad_container", "ad_banner", "banner_ad", "native_ad",
+        "interstitial", "rewarded", "admob", "gms_ad", "applovin", "al_close", "al_ad",
+        "ironsource", "unity_ad", "unityads", "pangle", "tt_ad", "tt_video_ad",
+        "mbridge", "vungle", "adchoice", "ad_attribution", "ia_clickable", "ia_ad",
+        "sponsored_badge", "install_button", "ad_cta"
+    )
+
+    private val AD_CLASS_KEYWORDS = listOf(
+        "AdView", "BaseAdView", "NativeAdView", "MediaView", "AdChoicesView", "Interstitial"
+    )
+
+    private val AD_TEXT_PHRASES = listOf(
+        "xem quảng cáo", "quảng cáo", "xem qc", "bỏ qua quảng cáo", "đóng quảng cáo",
+        "watch ad", "watch video", "rewarded ad", "skip ad", "close ad",
+        "adchoices", "test ad", "được tài trợ", "sponsored",
+        "tải ngay", "cài đặt ngay", "cài đặt miễn phí", "mở ứng dụng",
+        "install now", "download now", "open app", "shop now",
+        "quảng cáo sẽ kết thúc", "nhận thưởng sau", "reward in"
+    )
+
+    private val AD_EXPLICIT_CLOSE_TEXTS = listOf(
+        "bỏ qua quảng cáo", "skip ad", "đóng quảng cáo", "close ad", "đóng qc"
+    )
+
+    private val AD_EXPLICIT_CLOSE_IDS = listOf(
+        "ia_clickable_close_button", "mbridge_iv_close", "mbridge_windwebview_close",
+        "tt_video_ad_close", "tt_video_ad_close_layout", "al_close_button",
+        "close_ad", "btn_close_ad", "skip_ad"
+    )
+
+    private val AD_PACKAGES = listOf(
+        "com.android.vending", "com.google.android.gms.ads", "com.applovin",
+        "com.ironsource", "com.unity3d.ads", "com.bytedance.sdk", "com.vungle"
+    )
+
+    private fun isAdNode(n: AccessibilityNodeInfo): Boolean {
+        val vid = n.viewIdResourceName?.lowercase().orEmpty()
+        if (vid.isNotEmpty() && AD_ID_KEYWORDS.any { vid.contains(it) }) return true
+        val cls = n.className?.toString().orEmpty()
+        if (cls.isNotEmpty() && AD_CLASS_KEYWORDS.any { cls.contains(it, ignoreCase = true) }) return true
+        val rawText = combinedText(n)
+        if (rawText.isEmpty()) return false
+        val low = Normalizer.normalize(rawText, Normalizer.Form.NFC).lowercase()
+        if (AD_TEXT_PHRASES.any { low.contains(it) }) return true
+        // Đảm bảo không nhầm "Skip" của Hoa khôi T6 (chỉ chặn khi có chữ "ad"/"qc" đi kèm)
+        if (Regex("\\b(ad|ads)\\b").containsMatchIn(low) &&
+            (low.contains("skip") || low.contains("close") || low.contains("watch") || low.contains("google") || low.contains("play"))
+        ) return true
+        return false
+    }
+
+    private fun isAdNodeOrAncestor(n: AccessibilityNodeInfo): Boolean {
+        var cur: AccessibilityNodeInfo? = n
+        var depth = 0
+        while (cur != null && depth < 5) {
+            if (isAdNode(cur)) return true
+            cur = cur.parent
+            depth++
+        }
+        return false
+    }
+
+    private fun findAdBannerRects(nodes: List<AccessibilityNodeInfo>): List<Rect> {
+        val h = screenHeight()
+        val w = screenWidth()
+        val rects = mutableListOf<Rect>()
+        for (n in nodes) {
+            val vid = n.viewIdResourceName?.lowercase().orEmpty()
+            val cls = n.className?.toString().orEmpty()
+            val looksBanner = (vid.isNotEmpty() && (vid.contains("banner") || vid.contains("adview") || vid.contains("ad_view") || vid.contains("ad_container"))) ||
+                AD_CLASS_KEYWORDS.any { cls.contains(it, ignoreCase = true) }
+            if (!looksBanner) continue
+            val r = boundsOf(n)
+            if (r.width() >= w * 0.45f && r.height() in 24..(h / 3)) {
+                rects.add(r)
+            }
+        }
+        return rects
+    }
+
+    private fun isPointInsideAnyRect(x: Float, y: Float, rects: List<Rect>, pad: Int = 10): Boolean {
+        return rects.any { r ->
+            x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad
+        }
+    }
+
+    private fun findExplicitAdCloseButton(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        for (n in nodes) {
+            if (!n.isEnabled) continue
+            val vid = n.viewIdResourceName?.lowercase().orEmpty()
+            val low = Normalizer.normalize(combinedText(n), Normalizer.Form.NFC).lowercase()
+            val isClose = (vid.isNotEmpty() && AD_EXPLICIT_CLOSE_IDS.any { vid.contains(it) }) ||
+                AD_EXPLICIT_CLOSE_TEXTS.any { low.contains(it) }
+            if (!isClose) continue
+            val target = findClickableAncestor(n) ?: n
+            if (target.isEnabled && target.isClickable) return target
+        }
+        return null
+    }
+
+    private fun isFullScreenAd(nodes: List<AccessibilityNodeInfo>, pkg: String): Boolean {
+        if (AD_PACKAGES.any { pkg.contains(it, ignoreCase = true) }) return true
+        var strongSignals = 0
+        var hasAdSdkId = false
+        for (n in nodes) {
+            val vid = n.viewIdResourceName?.lowercase().orEmpty()
+            if (vid.isNotEmpty() && (
+                    vid.contains("interstitial") || vid.contains("rewarded") ||
+                    vid.contains("mbridge_") || vid.contains("tt_video_ad") ||
+                    vid.contains("al_ad") || vid.contains("ia_ad") ||
+                    vid.contains("unityads") || vid.contains("adchoices")
+                )
+            ) {
+                hasAdSdkId = true
+                strongSignals += 2
+            }
+            val low = Normalizer.normalize(combinedText(n), Normalizer.Form.NFC).lowercase()
+            if (low.isNotEmpty()) {
+                if (low.contains("bỏ qua quảng cáo") || low.contains("skip ad") || low.contains("đóng quảng cáo") ||
+                    low.contains("quảng cáo sẽ kết thúc") || low.contains("adchoices") || low.contains("test ad") ||
+                    low.contains("cài đặt miễn phí") || low.contains("reward in ")
+                ) {
+                    strongSignals += 2
+                } else if (low.contains("quảng cáo") || low.contains("install now") || low.contains("tải ngay") || low.contains("được tài trợ")) {
+                    strongSignals += 1
+                }
+            }
+            if (strongSignals >= 3) break
+        }
+        if (hasAdSdkId && strongSignals >= 2) return true
+        if (strongSignals >= 3) {
+            // Đảm bảo không nhầm màn hình chính của game nếu chỉ có 1 nút "Xem quảng cáo" nhỏ
+            val ym = readYearMonth(nodes)
+            if (ym == null) return true
+        }
+        return false
+    }
+
     private fun clickButton(n: AccessibilityNodeInfo?, forceGesture: Boolean = false, durationMs: Long = 75L): Boolean {
         if (n == null || !n.isEnabled) return false
         val target = findClickableAncestor(n) ?: n
+        if (isAdNodeOrAncestor(target) || isAdNodeOrAncestor(n)) {
+            emit("🛡 Đã chặn bấm nhầm vào quảng cáo!")
+            return false
+        }
         val r = boundsOf(target)
         if (!forceGesture && target.isClickable && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
             return true
@@ -421,7 +567,7 @@ class GameAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Tìm nút bấm thật (bỏ qua text tĩnh), giới hạn vùng dọc từ minYRatio đến maxYRatio
+     * Tìm nút bấm thật (bỏ qua text tĩnh & quảng cáo), giới hạn vùng dọc từ minYRatio đến maxYRatio
      * và tùy chọn giới hạn vùng ngang từ minXRatio đến maxXRatio.
      */
     private fun findButtonByText(
@@ -439,7 +585,9 @@ class GameAccessibilityService : AccessibilityService() {
         val matches = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
         for (n in nodes) {
             if (!n.isEnabled) continue
+            if (isAdNodeOrAncestor(n)) continue
             val clickable = findClickableAncestor(n) ?: continue
+            if (isAdNodeOrAncestor(clickable)) continue
             val r = boundsOf(clickable)
             if (r.width() <= 0 || r.height() <= 0) continue
             val cx = r.exactCenterX()
@@ -474,7 +622,9 @@ class GameAccessibilityService : AccessibilityService() {
 
         for (n in nodes) {
             if (!n.isEnabled) continue
+            if (isAdNodeOrAncestor(n)) continue
             val clickable = findClickableAncestor(n) ?: continue
+            if (isAdNodeOrAncestor(clickable)) continue
             val r = boundsOf(clickable)
             if (r.width() <= 0 || r.height() <= 0) continue
             val cy = r.exactCenterY()
@@ -564,7 +714,9 @@ class GameAccessibilityService : AccessibilityService() {
         val w = screenWidth()
         val centerCandidates = nodes.mapNotNull { n ->
             if (!n.isEnabled) return@mapNotNull null
+            if (isAdNodeOrAncestor(n)) return@mapNotNull null
             val clickable = findClickableAncestor(n) ?: return@mapNotNull null
+            if (isAdNodeOrAncestor(clickable)) return@mapNotNull null
             val r = boundsOf(clickable)
             if (r.width() <= 0 || r.height() <= 0) return@mapNotNull null
             val cx = r.exactCenterX()
@@ -592,6 +744,7 @@ class GameAccessibilityService : AccessibilityService() {
             if (freshRoot != null) collectNodes(freshRoot) else nodes
         } else nodes
 
+        val adRects = findAdBannerRects(activeNodes)
         val useGesture = (monthClicksInRow >= 2)
         val tapDur = if (monthClicksInRow >= 2) 110L else 75L
 
@@ -602,7 +755,7 @@ class GameAccessibilityService : AccessibilityService() {
                 autoLearnedMonthX = br.exactCenterX()
                 autoLearnedMonthY = br.exactCenterY()
             }
-            if (monthClicksInRow == 2) {
+            if (monthClicksInRow == 2 && !isPointInsideAnyRect(autoLearnedMonthX, autoLearnedMonthY, adRects)) {
                 tapPoint(autoLearnedMonthX, autoLearnedMonthY, tapDur)
                 emit("↻ 2 lần chưa qua tháng → quét lại tọa độ mới (${autoLearnedMonthX.toInt()}, ${autoLearnedMonthY.toInt()})")
                 return true
@@ -613,24 +766,28 @@ class GameAccessibilityService : AccessibilityService() {
             }
         }
 
-        if (HelperPrefs.hasMonthPin() && monthClicksInRow <= 3) {
+        if (HelperPrefs.hasMonthPin() && monthClicksInRow <= 3 && !isPointInsideAnyRect(HelperPrefs.monthPinX, HelperPrefs.monthPinY, adRects)) {
             tapPoint(HelperPrefs.monthPinX, HelperPrefs.monthPinY, tapDur)
             emit(if (monthClicksInRow == 2) "↻ 2 lần chưa qua → thử lại tâm ghim (#$monthClicksInRow)" else "$reason (tâm ghim #$monthClicksInRow)")
             return true
         }
 
         val dm = resources.displayMetrics
-        if (monthClicksInRow >= 3 && autoLearnedMonthX > 0f && autoLearnedMonthY > 0f && monthClicksInRow == 3) {
+        if (monthClicksInRow >= 3 && autoLearnedMonthX > 0f && autoLearnedMonthY > 0f && monthClicksInRow == 3 && !isPointInsideAnyRect(autoLearnedMonthX, autoLearnedMonthY, adRects)) {
             tapPoint(autoLearnedMonthX, autoLearnedMonthY, tapDur)
             emit("↻ Quét lại tọa độ đã học (#$monthClicksInRow)")
             return true
         }
 
-        // Quét các mốc dọc thanh đáy giữa (dự phòng khi thanh điều hướng Android làm lệch nút)
+        // Quét các mốc dọc thanh đáy giữa (dự phòng khi thanh điều hướng Android làm lệch nút) — NÉ quảng cáo banner đáy!
         val yRatios = floatArrayOf(0.915f, 0.942f, 0.885f, 0.900f)
         val yPick = yRatios[(monthClicksInRow - 1).coerceIn(0, yRatios.lastIndex)]
         val fx = dm.widthPixels * 0.50f
         val fy = dm.heightPixels * yPick
+        if (isPointInsideAnyRect(fx, fy, adRects)) {
+            emit("🛡 Né banner quảng cáo đáy — không bấm dự phòng vào vùng QC!")
+            return false
+        }
         tapPoint(fx, fy, tapDur)
         emit(if (monthClicksInRow == 2) "↻ 2 lần chưa qua → cập nhật tọa độ đáy (${fx.toInt()}, ${fy.toInt()})" else "$reason (đáy giữa ${(yPick * 100).toInt()}% #$monthClicksInRow)")
         return true
@@ -1126,11 +1283,30 @@ class GameAccessibilityService : AccessibilityService() {
         if (paintingInProgress) return
         val root = rootInActiveWindow ?: return
         val pkg = root.packageName?.toString().orEmpty()
+        val nodes = collectNodes(root)
+
+        // 0. Nhận biết & NÉ QUẢNG CÁO toàn màn hình / redirect CH Play (tuyệt đối không bấm vào thân QC!)
+        if (isFullScreenAd(nodes, pkg)) {
+            adDetectedTicks++
+            val closeAd = findExplicitAdCloseButton(nodes)
+            if (closeAd != null && closeAd.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                adDetectedTicks = 0
+                emit("🛡 Phát hiện quảng cáo → Đã bấm nút đóng quảng cáo an toàn!")
+                return
+            }
+            if (adDetectedTicks == 1 || adDetectedTicks % 6 == 0) {
+                emit("🛡 Phát hiện quảng cáo — đang né, không bấm vào!")
+            }
+            if (adDetectedTicks == 16) {
+                postAlertNotification("🛡 Đang có quảng cáo — hãy tự bấm dấu × để tiếp tục Auto.")
+            }
+            return
+        }
+        adDetectedTicks = 0
+
         if (HelperPrefs.targetPackage.isNotBlank() && pkg != HelperPrefs.targetPackage) {
             return
         }
-
-        val nodes = collectNodes(root)
         val joined = nodes.joinToString(" | ") { nodeText(it) }.lowercase()
         val joinedDesc = nodes.joinToString(" | ") { combinedText(it) }.lowercase()
 
@@ -1441,8 +1617,10 @@ class GameAccessibilityService : AccessibilityService() {
         val pctRegex = Regex("(\\d{1,3})\\s*%")
         val choiceNodes = nodes.mapNotNull { n ->
             if (!n.isEnabled) return@mapNotNull null
+            if (isAdNodeOrAncestor(n)) return@mapNotNull null
             val clickable = findClickableAncestor(n) ?: return@mapNotNull null
             if (!clickable.isEnabled) return@mapNotNull null
+            if (isAdNodeOrAncestor(clickable)) return@mapNotNull null
             val r = boundsOf(clickable)
             if (r.width() < 24 || r.height() < 18) return@mapNotNull null
             if (r.height() > chH * 0.28f || r.width() > chW * 0.98f) return@mapNotNull null
