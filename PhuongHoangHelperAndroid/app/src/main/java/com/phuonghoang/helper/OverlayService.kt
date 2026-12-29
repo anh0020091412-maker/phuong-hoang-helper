@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -13,6 +14,7 @@ import android.os.IBinder
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
@@ -57,6 +59,12 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
 
+    private fun appVersion(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "2.1"
+    } catch (_: Exception) {
+        "2.1"
+    }
+
     private fun startForegroundNotification() {
         val chId = "ph_overlay_channel"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -64,7 +72,7 @@ class OverlayService : Service() {
             (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(ch)
         }
         val notif = Notification.Builder(this, chId)
-            .setContentTitle("Phượng Hoàng Trợ Lý v2.0")
+            .setContentTitle("Phượng Hoàng Trợ Lý v${appVersion()}")
             .setContentText("Chạm biểu tượng phượng hoàng nổi để mở điều khiển.")
             .setSmallIcon(R.mipmap.ic_launcher)
             .build()
@@ -124,11 +132,21 @@ class OverlayService : Service() {
         val fabIcon = ImageView(this).apply {
             setImageResource(R.drawable.phoenix_icon)
             scaleType = ImageView.ScaleType.CENTER_CROP
-            setPadding(8, 8, 8, 8)
+            setPadding(6, 6, 6, 6)
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setOval(
+                        view.paddingLeft,
+                        view.paddingTop,
+                        view.width - view.paddingRight,
+                        view.height - view.paddingBottom
+                    )
+                }
+            }
             clipToOutline = true
         }
         val dot = View(this).apply {
@@ -167,10 +185,11 @@ class OverlayService : Service() {
             val s = (resources.displayMetrics.density * 26).toInt()
             layoutParams = LinearLayout.LayoutParams(s, s).apply { rightMargin = 14 }
         }
+        val targetTag = if (HelperPrefs.targetYear <= 0) "Tự do" else "N${HelperPrefs.targetYear}·T${HelperPrefs.targetMonth}"
         val title = TextView(this).apply {
-            text = "Phượng Hoàng · v2.0"
+            text = "Phượng Hoàng · v${appVersion()} ($targetTag)"
             setTextColor(Color.parseColor("#F3D388"))
-            textSize = 13.5f
+            textSize = 13f
             paint.isFakeBoldText = true
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
