@@ -194,7 +194,7 @@ class GameAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Tìm NÚT BẤM THẬT (bỏ qua text tĩnh), có thể giới hạn theo vùng chiều dọc [minYRatio..maxYRatio].
+     * Tìm NÚT BẤM THẬT (bỏ qua text tĩnh), có thể giới hạn theo vùng chiều dọc từ minYRatio đến maxYRatio.
      */
     private fun findButtonByText(
         nodes: List<AccessibilityNodeInfo>,
