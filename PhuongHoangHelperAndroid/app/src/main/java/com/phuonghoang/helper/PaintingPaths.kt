@@ -1,11 +1,26 @@
 package com.phuonghoang.helper
 
 import android.graphics.Path
+import android.graphics.PathMeasure
 import android.graphics.RectF
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
 object PaintingPaths {
+    val SUBJECT_NAMES: List<String> = listOf(
+        "Trúc bên hiên",
+        "Sen đầu hạ",
+        "Núi và trăng",
+        "Mai đón xuân",
+        "Cánh bướm",
+        "Quạt ngắm hoa",
+        "Đèn lồng đêm hội",
+        "Cá chép vượt sóng",
+        "Hạc bên đầm",
+        "Bình ngọc cắm cành"
+    )
+
     val SUBJECTS: List<List<String>> = listOf(
         listOf("M145 275 Q154 175 163 45", "M190 275 Q181 185 204 95", "M148 240 L158 241 M153 190 L162 190 M157 141 L167 143 M161 92 L171 93", "M154 183 Q111 163 90 126 M153 183 Q104 190 73 175 M160 130 Q203 109 224 69 M160 129 Q194 144 233 126", "M104 150 Q79 112 75 97 M114 160 Q83 151 67 139 M192 117 Q206 82 215 76 M195 137 Q224 155 246 151", "M194 222 Q234 193 255 177 M191 221 Q231 237 261 225"),
         listOf("M160 260 Q157 213 163 174", "M163 178 Q123 138 162 85 Q204 137 163 178 Z", "M158 178 Q103 173 97 121 Q145 124 158 178 Z", "M167 178 Q217 175 229 123 Q183 123 167 178 Z", "M155 179 Q105 204 76 162 Q121 152 155 179 Z", "M168 179 Q214 204 248 162 Q204 151 168 179 Z", "M162 246 Q119 208 79 237 Q109 267 162 246 Z", "M50 277 Q108 266 146 278 M182 278 Q228 268 275 278"),
@@ -22,20 +37,25 @@ object PaintingPaths {
     private val TOKEN_REGEX = Regex("[MLQCATZmlqcatz]|-?\\d+(?:\\.\\d+)?")
 
     /**
-     * Chuyển từng lệnh SVG (hệ 320x320) thành danh sách Android Path
-     * khớp vào khung vẽ canvasRect trên màn hình điện thoại.
+     * Chuyển lệnh SVG (hệ 320x320) thành danh sách Path đã làm phẳng thành polyline sạch,
+     * kẹp gọn bên trong khung canvasRect để Android StrokeDescription không bao giờ hủy nét.
      */
     fun buildStrokePaths(subjectIndex: Int, canvasRect: RectF): List<Path> {
         val rawList = SUBJECTS.getOrNull(subjectIndex) ?: return emptyList()
-        val scaleX = canvasRect.width() / 320f
-        val scaleY = canvasRect.height() / 320f
+        val pad = 4f
+        val safeLeft = canvasRect.left + pad
+        val safeTop = canvasRect.top + pad
+        val safeRight = (canvasRect.right - pad).coerceAtLeast(safeLeft + 10f)
+        val safeBottom = (canvasRect.bottom - pad).coerceAtLeast(safeTop + 10f)
+        val scaleX = (safeRight - safeLeft) / 320f
+        val scaleY = (safeBottom - safeTop) / 320f
         val out = mutableListOf<Path>()
 
         for (raw in rawList) {
             val subpaths = raw.trim().split(Regex("(?=M)", RegexOption.IGNORE_CASE)).filter { it.isNotBlank() }
             for (sub in subpaths) {
                 val tokens = TOKEN_REGEX.findAll(sub).map { it.value }.toList()
-                val p = Path()
+                val rawPath = Path()
                 var i = 0
                 var cmd = ""
                 var curX = 0f
@@ -47,8 +67,8 @@ object PaintingPaths {
                 var lastCmd = ""
                 var hasMove = false
 
-                fun sx(x: Float) = canvasRect.left + x * scaleX
-                fun sy(y: Float) = canvasRect.top + y * scaleY
+                fun sx(x: Float) = (safeLeft + x * scaleX).coerceIn(safeLeft, safeRight)
+                fun sy(y: Float) = (safeTop + y * scaleY).coerceIn(safeTop, safeBottom)
                 fun nextNum(): Float? = tokens.getOrNull(i)?.toFloatOrNull()?.also { i++ }
 
                 while (i < tokens.size) {
@@ -61,7 +81,7 @@ object PaintingPaths {
                         "M" -> {
                             val x = nextNum() ?: break
                             val y = nextNum() ?: break
-                            p.moveTo(sx(x), sy(y))
+                            rawPath.moveTo(sx(x), sy(y))
                             curX = x; curY = y; startX = x; startY = y
                             hasMove = true
                             lastCmd = "M"
@@ -70,7 +90,7 @@ object PaintingPaths {
                         "L" -> {
                             val x = nextNum() ?: break
                             val y = nextNum() ?: break
-                            p.lineTo(sx(x), sy(y))
+                            rawPath.lineTo(sx(x), sy(y))
                             curX = x; curY = y; lastCmd = "L"
                         }
                         "Q" -> {
@@ -78,7 +98,7 @@ object PaintingPaths {
                             val y1 = nextNum() ?: break
                             val x = nextNum() ?: break
                             val y = nextNum() ?: break
-                            p.quadTo(sx(x1), sy(y1), sx(x), sy(y))
+                            rawPath.quadTo(sx(x1), sy(y1), sx(x), sy(y))
                             lastQx = x1; lastQy = y1
                             curX = x; curY = y; lastCmd = "Q"
                         }
@@ -87,7 +107,7 @@ object PaintingPaths {
                             val y = nextNum() ?: break
                             val qx = if (lastCmd == "Q" || lastCmd == "T") 2f * curX - lastQx else curX
                             val qy = if (lastCmd == "Q" || lastCmd == "T") 2f * curY - lastQy else curY
-                            p.quadTo(sx(qx), sy(qy), sx(x), sy(y))
+                            rawPath.quadTo(sx(qx), sy(qy), sx(x), sy(y))
                             lastQx = qx; lastQy = qy
                             curX = x; curY = y; lastCmd = "T"
                         }
@@ -98,37 +118,76 @@ object PaintingPaths {
                             val y2 = nextNum() ?: break
                             val x = nextNum() ?: break
                             val y = nextNum() ?: break
-                            p.cubicTo(sx(x1), sy(y1), sx(x2), sy(y2), sx(x), sy(y))
+                            rawPath.cubicTo(sx(x1), sy(y1), sx(x2), sy(y2), sx(x), sy(y))
                             curX = x; curY = y; lastCmd = "C"
                         }
                         "A" -> {
-                            // Đủ cho các hình tròn/mắt/mặt trăng trong bộ đề
-                            val rx = nextNum() ?: break
-                            val ry = nextNum() ?: break
+                            val rxRaw = nextNum() ?: break
+                            val ryRaw = nextNum() ?: break
                             nextNum() // x-axis-rotation
                             nextNum() // large-arc-flag
                             nextNum() // sweep-flag
                             val x = nextNum() ?: break
                             val y = nextNum() ?: break
+                            val rx = rxRaw.coerceAtLeast(3.5f)
+                            val ry = ryRaw.coerceAtLeast(3.5f)
                             val cx = (curX + x) / 2f
                             val cy = (curY + y) / 2f + ry
-                            val steps = 20
+                            val steps = if (rxRaw >= 10f) 24 else 10
                             for (s in 1..steps) {
                                 val angle = -Math.PI / 2.0 + (2.0 * Math.PI * s / steps)
-                                p.lineTo(sx((cx + rx * cos(angle)).toFloat()), sy((cy + ry * sin(angle)).toFloat()))
+                                rawPath.lineTo(sx((cx + rx * cos(angle)).toFloat()), sy((cy + ry * sin(angle)).toFloat()))
                             }
                             curX = x; curY = y; lastCmd = "A"
                         }
                         "Z", "z" -> {
-                            p.lineTo(sx(startX), sy(startY))
+                            rawPath.lineTo(sx(startX), sy(startY))
                             curX = startX; curY = startY; lastCmd = "Z"
                         }
                         else -> i++
                     }
                 }
-                if (hasMove) out.add(p)
+                if (!hasMove) continue
+                val flat = flattenPath(rawPath, safeLeft, safeTop, safeRight, safeBottom)
+                if (flat != null) out.add(flat)
             }
         }
         return out
+    }
+
+    /**
+     * Làm phẳng đường cong Bézier/Arc thành polyline ngắn sạch (tối đa 56 điểm) để dispatchGesture
+     * trên mọi phiên bản Android WebView đều nhận ổn định, không bị onCancelled.
+     */
+    private fun flattenPath(src: Path, left: Float, top: Float, right: Float, bottom: Float): Path? {
+        val pm = PathMeasure(src, false)
+        val len = pm.length
+        if (!len.isFinite() || len < 3f) return null
+
+        val steps = (len / 9f).toInt().coerceIn(8, 56)
+        val pos = FloatArray(2)
+        val out = Path()
+        var lastX = -9999f
+        var lastY = -9999f
+        var count = 0
+
+        for (s in 0..steps) {
+            val d = (len * s / steps).coerceIn(0f, len)
+            if (!pm.getPosTan(d, pos, null)) continue
+            val px = pos[0].coerceIn(left, right)
+            val py = pos[1].coerceIn(top, bottom)
+            if (count == 0) {
+                out.moveTo(px, py)
+                lastX = px
+                lastY = py
+                count++
+            } else if (hypot((px - lastX).toDouble(), (py - lastY).toDouble()) >= 1.5) {
+                out.lineTo(px, py)
+                lastX = px
+                lastY = py
+                count++
+            }
+        }
+        return if (count >= 2) out else null
     }
 }
