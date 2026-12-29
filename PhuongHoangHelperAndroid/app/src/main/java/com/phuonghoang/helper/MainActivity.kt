@@ -1,6 +1,8 @@
 package com.phuonghoang.helper
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -123,8 +125,19 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+        }
+        val verName = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "2.1.0"
+        } catch (_: Exception) {
+            "2.1.0"
+        }
+
         val badge = TextView(this).apply {
-            text = "PHIÊN BẢN 2.0 · ACCESSIBILITY"
+            text = "PHIÊN BẢN $verName · ACCESSIBILITY"
             textSize = 11f
             paint.isFakeBoldText = true
             setTextColor(Color.parseColor(goldSoft))
@@ -215,11 +228,14 @@ class MainActivity : AppCompatActivity() {
 
         val chk7 = makeCheck("⚖️ Dàn đều cả 7 tiêu chí (chỉ bấm nút phía dưới)", HelperPrefs.balance7Stats)
         val chkFast = makeCheck("⚡ Bấm thẳng +1 THÁNG (bỏ qua rèn luyện)", HelperPrefs.fastMonthOnly)
+        val chkSkipNoRate = makeCheck("Bỏ qua an toàn SK không có %", HelperPrefs.autoSkipNoRate)
         val chkPaint = makeCheck("🖌 Tự vẽ tranh 10/10 đề & nộp", HelperPrefs.autoPaint)
+        val chkCaro = makeCheck("⭕ Tự chơi XO (Caro ngự uyển 11×11)", HelperPrefs.autoCaro)
         val chkChests = makeCheck("🎁 Bỏ qua nhanh rương đồ & quà", HelperPrefs.autoSkipChests)
         val chkDress = makeCheck("T6 tự phối đồ thi Hoa khôi", HelperPrefs.autoFashionDress)
         val chkSkipCg = makeCheck("Tự bấm Skip miễn phí cảnh Hoa khôi", HelperPrefs.autoFashionSkip)
         val chkFish = makeCheck("🎣 Có Câu cá → thông báo & dừng", HelperPrefs.alertFishing)
+        val chkRoute = makeCheck("Báo chuông Yêu phi / Bạch nguyệt quang / Đánh đàn", HelperPrefs.alertRouteEvents)
         val chkSound = makeCheck("Chuông báo khi được sủng / câu cá", HelperPrefs.soundAlert)
 
         cfgCard.addView(goldBtn("Lưu cấu hình", "#3A2218", goldSoft, gold).apply {
@@ -231,14 +247,17 @@ class MainActivity : AppCompatActivity() {
                 HelperPrefs.delayMs = inDelay.text.toString().toLongOrNull()?.coerceAtLeast(250L) ?: 520L
                 HelperPrefs.balance7Stats = chk7.isChecked
                 HelperPrefs.fastMonthOnly = chkFast.isChecked
+                HelperPrefs.autoSkipNoRate = chkSkipNoRate.isChecked
                 HelperPrefs.autoPaint = chkPaint.isChecked
+                HelperPrefs.autoCaro = chkCaro.isChecked
                 HelperPrefs.autoSkipChests = chkChests.isChecked
                 HelperPrefs.autoFashionDress = chkDress.isChecked
                 HelperPrefs.autoFashionSkip = chkSkipCg.isChecked
                 HelperPrefs.alertFishing = chkFish.isChecked
+                HelperPrefs.alertRouteEvents = chkRoute.isChecked
                 HelperPrefs.soundAlert = chkSound.isChecked
                 HelperPrefs.save(this@MainActivity)
-                Toast.makeText(this@MainActivity, "Đã lưu cấu hình v2.0!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "Đã lưu cấu hình v$verName!", Toast.LENGTH_SHORT).show()
             }
         })
         page.addView(cfgCard)
