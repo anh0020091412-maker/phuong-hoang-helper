@@ -1,0 +1,68 @@
+package com.phuonghoang.helper
+
+import android.content.Context
+import android.content.SharedPreferences
+
+object HelperPrefs {
+    private const val PREF_NAME = "ph_helper_prefs_v1"
+
+    const val DEFAULT_TARGET_PACKAGE = "com.phuonghoang.phoenixreborn"
+
+    private fun sp(ctx: Context): SharedPreferences =
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+
+    var targetPackage: String = DEFAULT_TARGET_PACKAGE
+    var targetYear: Int = 1
+    var targetMonth: Int = 6
+    var hpThreshold: Int = 40
+    var delayMs: Long = 520L
+    var balance7Stats: Boolean = true
+    var fastMonthOnly: Boolean = false
+    var giveUpMode: Boolean = false
+    var autoPaint: Boolean = true
+    var autoSkipChests: Boolean = true
+    var autoFashionDress: Boolean = true
+    var autoFashionSkip: Boolean = true
+    var alertFishing: Boolean = true
+    var autoSkipNoRate: Boolean = true
+    var soundAlert: Boolean = true
+
+    fun load(ctx: Context) {
+        val p = sp(ctx)
+        targetPackage = p.getString("targetPackage", DEFAULT_TARGET_PACKAGE) ?: DEFAULT_TARGET_PACKAGE
+        targetYear = p.getInt("targetYear", 1)
+        targetMonth = p.getInt("targetMonth", 6)
+        hpThreshold = p.getInt("hpThreshold", 40)
+        delayMs = p.getLong("delayMs", 520L)
+        balance7Stats = p.getBoolean("balance7Stats", true)
+        fastMonthOnly = p.getBoolean("fastMonthOnly", false)
+        giveUpMode = p.getBoolean("giveUpMode", false)
+        autoPaint = p.getBoolean("autoPaint", true)
+        autoSkipChests = p.getBoolean("autoSkipChests", true)
+        autoFashionDress = p.getBoolean("autoFashionDress", true)
+        autoFashionSkip = p.getBoolean("autoFashionSkip", true)
+        alertFishing = p.getBoolean("alertFishing", true)
+        autoSkipNoRate = p.getBoolean("autoSkipNoRate", true)
+        soundAlert = p.getBoolean("soundAlert", true)
+    }
+
+    fun save(ctx: Context) {
+        sp(ctx).edit()
+            .putString("targetPackage", targetPackage.trim())
+            .putInt("targetYear", targetYear)
+            .putInt("targetMonth", targetMonth)
+            .putInt("hpThreshold", hpThreshold)
+            .putLong("delayMs", delayMs)
+            .putBoolean("balance7Stats", balance7Stats)
+            .putBoolean("fastMonthOnly", fastMonthOnly)
+            .putBoolean("giveUpMode", giveUpMode)
+            .putBoolean("autoPaint", autoPaint)
+            .putBoolean("autoSkipChests", autoSkipChests)
+            .putBoolean("autoFashionDress", autoFashionDress)
+            .putBoolean("autoFashionSkip", autoFashionSkip)
+            .putBoolean("alertFishing", alertFishing)
+            .putBoolean("autoSkipNoRate", autoSkipNoRate)
+            .putBoolean("soundAlert", soundAlert)
+            .apply()
+    }
+}
