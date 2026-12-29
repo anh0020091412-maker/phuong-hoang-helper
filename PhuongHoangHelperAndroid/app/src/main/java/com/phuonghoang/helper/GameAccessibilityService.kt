@@ -602,7 +602,7 @@ class GameAccessibilityService : AccessibilityService() {
             val args = Bundle().apply {
                 putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, minVal)
             }
-            slider.performAction(AccessibilityNodeInfo.ACTION_SET_PROGRESS, args)
+            slider.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, args)
         } catch (_: Exception) {}
 
         // Vuốt gesture về mép trái thanh trượt để chắc chắn WebView cập nhật range input về min (2)
