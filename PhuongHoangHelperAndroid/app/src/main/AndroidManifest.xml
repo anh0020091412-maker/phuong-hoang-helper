@@ -32,7 +32,11 @@
             android:name=".OverlayService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="specialUse" />
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Floating accessibility control overlay for Phượng Hoàng Trùng Sinh" />
+        </service>
 
         <service
             android:name=".GameAccessibilityService"
