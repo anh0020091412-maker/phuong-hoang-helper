@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Phượng Hoàng Trùng Sinh — Auto Roll T1–T6+ (Đàn / XO / Vẽ / Buông xuôi)
 // @namespace    https://trungsinhgame.com/
-// @version      2.10.1
+// @version      2.11.0
 // @description  Auto T1–T6+: dàn đều 7 tiêu chí, hết bạc tự skip Y quan, chỉnh Năm/Tháng đích, tự vẽ tranh 10/10 đề (cọ nhỏ nhất nét 2), tự đánh đàn (Guqin), tự câu cá 5 sao (canh ô vàng 45–55%), tự chơi XO (Caro 11x11 VCF/Fork thắng 100/100 ván đi trước), bỏ qua rương/quà, RÉO TO khi gặp Du hồ / Thị tẩm / Yêu phi / Bạch nguyệt quang / SK đặc biệt, T6 tự phối tổ hợp Y phục × Trang sức, Buông xuôi chọn % thấp nhất.
 // @author       Phuong Hoang Helper
 // @match        https://trungsinhgame.com/*
@@ -96,23 +96,33 @@
     return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
   };
 
+  const isAdElement = (el) => {
+    if (!el) return false;
+    const txt = normLow(el.textContent || '');
+    if (/xem quảng cáo|bỏ qua quảng cáo|đóng quảng cáo|watch ad|skip ad|rewarded ad|được tài trợ|adchoices|cài đặt ngay|tải ngay/.test(txt)) return true;
+    const cls = `${el.id || ''} ${el.className || ''}`.toLowerCase();
+    if (/adsbygoogle|ad-banner|ad-container|ad-slot|sponsored-ad|interstitial-ad/.test(cls)) return true;
+    if (el.closest?.('ins.adsbygoogle, [class*="ad-banner"], [class*="ad-container"], [id*="ad-container"], [id*="ad_banner"]')) return true;
+    return false;
+  };
+
   const findBtn = (action, id) => {
     const sel = id != null
       ? `button[data-action="${action}"][data-id="${id}"]:not(:disabled)`
       : `button[data-action="${action}"]:not(:disabled)`;
     const el = document.querySelector(sel);
-    return isVisible(el) ? el : null;
+    return isVisible(el) && !isAdElement(el) ? el : null;
   };
 
   const findMonthBtn = () => {
     const el =
       findBtn('month') ||
       Array.from(document.querySelectorAll('button.month-button, button[aria-label="Qua một tháng"]'))
-        .find((b) => !b.disabled && isVisible(b));
+        .find((b) => !b.disabled && isVisible(b) && !isAdElement(b));
     return el || null;
   };
 
-  const findAllBtns = (sel) => Array.from(document.querySelectorAll(sel)).filter((el) => !el.disabled && isVisible(el));
+  const findAllBtns = (sel) => Array.from(document.querySelectorAll(sel)).filter((el) => !el.disabled && isVisible(el) && !isAdElement(el));
 
   function readCalendar() {
     const strip = document.querySelector('.calendar-strip');
