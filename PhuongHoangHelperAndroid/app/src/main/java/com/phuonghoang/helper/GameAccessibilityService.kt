@@ -65,11 +65,11 @@ class GameAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         HelperPrefs.load(this)
         instance = this
-        emit("Đã kết nối Dịch vụ Trợ năng.")
+        emit("Đã kết nối Trợ năng (v2.0).")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Vòng lặp chính chạy theo timer để tránh spam click
+        // Vòng lặp chính chạy theo timer để ổn định
     }
 
     override fun onInterrupt() {
@@ -86,7 +86,7 @@ class GameAccessibilityService : AccessibilityService() {
         HelperPrefs.load(this)
         isRunning = true
         triedOutfits.clear()
-        emit(if (HelperPrefs.giveUpMode) "💀 Đang chạy Buông xuôi..." else "▶ Đang chạy Auto...")
+        emit(if (HelperPrefs.giveUpMode) "💀 Đang Buông xuôi..." else "▶ Đang chạy Auto v2.0...")
         handler.removeCallbacks(loopRunnable)
         handler.post(loopRunnable)
     }
@@ -126,7 +126,7 @@ class GameAccessibilityService : AccessibilityService() {
         val list = mutableListOf<AccessibilityNodeInfo>()
         val stack = ArrayDeque<AccessibilityNodeInfo>()
         stack.add(root)
-        while (stack.isNotEmpty() && list.size < 450) {
+        while (stack.isNotEmpty() && list.size < 500) {
             val node = stack.removeFirst()
             list.add(node)
             for (i in 0 until node.childCount) {
@@ -142,19 +142,45 @@ class GameAccessibilityService : AccessibilityService() {
         return if (t.isNotEmpty()) t else d
     }
 
-    private fun clickNode(n: AccessibilityNodeInfo?): Boolean {
-        if (n == null || !n.isEnabled) return false
-        var cur: AccessibilityNodeInfo? = n
+    private fun combinedText(n: AccessibilityNodeInfo): String {
+        val t = n.text?.toString()?.trim().orEmpty()
+        val d = n.contentDescription?.toString()?.trim().orEmpty()
+        return "$t $d".trim()
+    }
+
+    private fun boundsOf(n: AccessibilityNodeInfo): Rect {
+        val r = Rect()
+        n.getBoundsInScreen(r)
+        return r
+    }
+
+    private fun screenHeight(): Int = resources.displayMetrics.heightPixels.coerceAtLeast(1)
+
+    /**
+     * Chỉ coi là NÚT BẤM THẬT nếu bản thân node (hoặc cha gần nhất <= 2 cấp) là clickable hoặc có className là Button.
+     * Giúp loại bỏ hoàn toàn nhãn chỉ số & số điểm tĩnh ở phía trên màn hình!
+     */
+    private fun findClickableAncestor(n: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (n.isClickable && n.isEnabled) return n
+        val cls = n.className?.toString().orEmpty()
+        if (cls.contains("Button", ignoreCase = true) && n.isEnabled) return n
+        var cur = n.parent
         var depth = 0
-        while (cur != null && depth < 5) {
-            if (cur.isClickable && cur.isEnabled) {
-                if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-            }
+        while (cur != null && depth < 2) {
+            if (cur.isClickable && cur.isEnabled) return cur
+            val pCls = cur.className?.toString().orEmpty()
+            if (pCls.contains("Button", ignoreCase = true) && cur.isEnabled) return cur
             cur = cur.parent
             depth++
         }
-        val r = Rect()
-        n.getBoundsInScreen(r)
+        return null
+    }
+
+    private fun clickButton(n: AccessibilityNodeInfo?): Boolean {
+        if (n == null || !n.isEnabled) return false
+        val target = findClickableAncestor(n) ?: n
+        if (target.isClickable && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        val r = boundsOf(target)
         if (r.width() > 0 && r.height() > 0) {
             return tapPoint(r.exactCenterX(), r.exactCenterY())
         }
@@ -163,35 +189,131 @@ class GameAccessibilityService : AccessibilityService() {
 
     private fun tapPoint(x: Float, y: Float): Boolean {
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 50)
+        val stroke = GestureDescription.StrokeDescription(path, 0, 55)
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
-    private fun findByText(nodes: List<AccessibilityNodeInfo>, vararg needles: String, exact: Boolean = false): AccessibilityNodeInfo? {
+    /**
+     * Tìm NÚT BẤM THẬT (bỏ qua text tĩnh), có thể giới hạn theo vùng chiều dọc [minYRatio..maxYRatio].
+     */
+    private fun findButtonByText(
+        nodes: List<AccessibilityNodeInfo>,
+        vararg needles: String,
+        exact: Boolean = false,
+        minYRatio: Float = 0f,
+        maxYRatio: Float = 1f,
+        preferBottom: Boolean = false
+    ): AccessibilityNodeInfo? {
+        val h = screenHeight()
+        val matches = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
         for (n in nodes) {
-            val txt = nodeText(n)
-            if (txt.isEmpty()) continue
-            val low = txt.lowercase()
-            for (k in needles) {
-                val kl = k.lowercase()
-                if (if (exact) low == kl else low.contains(kl)) {
-                    if (n.isEnabled) return n
-                }
+            if (!n.isEnabled) continue
+            val clickable = findClickableAncestor(n) ?: continue
+            val r = boundsOf(clickable)
+            if (r.width() <= 0 || r.height() <= 0) continue
+            val cy = r.exactCenterY()
+            if (cy < h * minYRatio || cy > h * maxYRatio) continue
+            // Bỏ qua node quá to (ví dụ cả container gốc)
+            if (r.height() > h * 0.42f) continue
+
+            val txt = nodeText(n).lowercase()
+            val full = combinedText(n).lowercase()
+            if (txt.isEmpty() && full.isEmpty()) continue
+
+            val matched = needles.any { raw ->
+                val k = raw.lowercase()
+                if (exact) txt == k else (txt.contains(k) || full.contains(k))
             }
+            if (matched) matches.add(Pair(clickable, r.centerY()))
         }
-        return null
+        if (matches.isEmpty()) return null
+        return if (preferBottom) matches.maxByOrNull { it.second }?.first else matches.first().first
     }
 
+    /**
+     * Tìm riêng NÚT HOẠT ĐỘNG rèn 7 chỉ số & Y quan (CHỈ tìm ở vùng hoạt động phía dưới màn hình,
+     * tránh tuyệt đối việc bấm vào nhãn chỉ số & số điểm ở phía trên!).
+     */
+    private fun findActivityButton(nodes: List<AccessibilityNodeInfo>, actLabel: String): AccessibilityNodeInfo? {
+        val h = screenHeight()
+        val kl = actLabel.lowercase()
+        val candidates = mutableListOf<Triple<AccessibilityNodeInfo, Int, Int>>() // node, score, centerY
+
+        for (n in nodes) {
+            if (!n.isEnabled) continue
+            val clickable = findClickableAncestor(n) ?: continue
+            val r = boundsOf(clickable)
+            if (r.width() <= 0 || r.height() <= 0) continue
+            val cy = r.exactCenterY()
+            // Khu nút rèn nằm ở nửa dưới màn hình, TRÊN thanh đáy +1 THÁNG
+            if (cy < h * 0.40f || cy > h * 0.87f) continue
+            if (r.height() > h * 0.25f) continue
+
+            val txt = nodeText(n).lowercase()
+            val desc = n.contentDescription?.toString()?.lowercase().orEmpty()
+            val cDesc = clickable.contentDescription?.toString()?.lowercase().orEmpty()
+            val full = "$txt $desc $cDesc"
+
+            if (!full.contains(kl)) continue
+            // Loại bỏ node chứa số điểm kiểu "Tài nghệ 18" nếu không có "thể lực"
+            val looksLikeStatRail = Regex("\\b\\d{1,3}\\b").containsMatchIn(txt) && !full.contains("thể lực")
+            if (looksLikeStatRail) continue
+
+            var score = 0
+            if (full.contains("thể lực")) score += 100
+            if (txt == kl) score += 40
+            if (clickable.className?.toString()?.contains("Button", ignoreCase = true) == true) score += 20
+            if (cy > h * 0.55f) score += 15
+            candidates.add(Triple(clickable, score, r.centerY()))
+        }
+
+        return candidates.maxWithOrNull(compareBy<Triple<AccessibilityNodeInfo, Int, Int>> { it.second }.thenBy { it.third })?.first
+    }
+
+    /**
+     * Tìm riêng NÚT +1 THÁNG ở thanh đáy (y > 76% màn hình). Tuyệt đối không khớp nhãn "Tháng 1" ở đầu màn hình!
+     */
+    private fun findMonthButton(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        return findButtonByText(
+            nodes,
+            "qua một tháng", "+1 tháng", "+1", "tháng",
+            exact = false,
+            minYRatio = 0.76f,
+            maxYRatio = 1.0f,
+            preferBottom = true
+        )
+    }
+
+    private fun clickNextMonth(nodes: List<AccessibilityNodeInfo>, reason: String): Boolean {
+        val monthBtn = findMonthButton(nodes)
+        if (monthBtn != null && clickButton(monthBtn)) {
+            emit(reason)
+            return true
+        }
+        if (HelperPrefs.hasMonthPin()) {
+            tapPoint(HelperPrefs.monthPinX, HelperPrefs.monthPinY)
+            emit("$reason (tâm ghim)")
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Đọc giá trị chỉ số ở vùng TRÊN màn hình (y < 60%) để không nhầm với text trong nút bấm bên dưới.
+     */
     private fun findStatValue(nodes: List<AccessibilityNodeInfo>, statLabel: String): Int? {
-        val numRegex = Regex("\\d+")
+        val h = screenHeight()
+        val numRegex = Regex("\\b(\\d{1,3})\\b")
         for (i in nodes.indices) {
-            val low = nodeText(nodes[i]).lowercase()
-            if (low == statLabel || low.contains(statLabel)) {
-                // Thử lấy số ngay trong node hoặc node kế tiếp
-                val direct = numRegex.find(low)?.value?.toIntOrNull()
+            val n = nodes[i]
+            val r = boundsOf(n)
+            if (r.exactCenterY() > h * 0.62f) continue
+            val low = nodeText(n).lowercase()
+            if (low == statLabel || (low.contains(statLabel) && !low.contains("thể lực"))) {
+                val direct = numRegex.find(low)?.groupValues?.get(1)?.toIntOrNull()
                 if (direct != null) return direct
                 for (j in (i + 1)..minOf(i + 3, nodes.lastIndex)) {
-                    val v = numRegex.find(nodeText(nodes[j]))?.value?.toIntOrNull()
+                    val v = numRegex.find(nodeText(nodes[j]))?.groupValues?.get(1)?.toIntOrNull()
                     if (v != null) return v
                 }
             }
@@ -200,9 +322,12 @@ class GameAccessibilityService : AccessibilityService() {
     }
 
     private fun readYearMonth(nodes: List<AccessibilityNodeInfo>): Pair<Int, Int>? {
-        val all = nodes.joinToString(" ") { nodeText(it) }
-        val y = Regex("Năm\\s*(\\d+)", RegexOption.IGNORE_CASE).find(all)?.groupValues?.get(1)?.toIntOrNull() ?: 1
-        val m = Regex("Tháng\\s*(\\d+)", RegexOption.IGNORE_CASE).find(all)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        val h = screenHeight()
+        val topText = nodes
+            .filter { boundsOf(it).exactCenterY() < h * 0.45f }
+            .joinToString(" ") { nodeText(it) }
+        val y = Regex("Năm\\s*(\\d+)", RegexOption.IGNORE_CASE).find(topText)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+        val m = Regex("Tháng\\s*(\\d+)", RegexOption.IGNORE_CASE).find(topText)?.groupValues?.get(1)?.toIntOrNull() ?: return null
         return Pair(y, m)
     }
 
@@ -226,7 +351,6 @@ class GameAccessibilityService : AccessibilityService() {
         val rect = if (drawNode != null) {
             Rect().also { drawNode.getBoundsInScreen(it) }.let { RectF(it) }
         } else {
-            // Fallback tỉ lệ khung vẽ giữa màn hình (giống bản web)
             val dm = resources.displayMetrics
             val side = dm.widthPixels * 0.82f
             val left = (dm.widthPixels - side) / 2f
@@ -250,8 +374,8 @@ class GameAccessibilityService : AccessibilityService() {
                 emit("🖌 Vẽ xong Đề ${subject + 1}/10!")
                 if (submitAfter) {
                     handler.postDelayed({
-                        val submit = findByText(collectNodes(rootInActiveWindow), "Nộp tranh", "Thêu xong")
-                        if (submit != null) clickNode(submit)
+                        val submit = findButtonByText(collectNodes(rootInActiveWindow), "Nộp tranh", "Thêu xong", minYRatio = 0.55f)
+                        if (submit != null) clickButton(submit)
                     }, 350)
                 }
                 return
@@ -302,14 +426,14 @@ class GameAccessibilityService : AccessibilityService() {
         }
 
         // 3. Kết quả Hoa khôi T6 (được sủng vs trượt sủng)
-        findByText(nodes, "Thị tẩm", "Nhận Rương Ngọc")?.let {
+        findButtonByText(nodes, "Thị tẩm", "Nhận Rương Ngọc", minYRatio = 0.4f)?.let {
             if (!HelperPrefs.giveUpMode) {
                 alertUser("🎉 ĐƯỢC SỦNG! Vào nói chuyện với Hoàng đế ngay!")
                 return
             }
         }
-        findByText(nodes, "Khép lại lễ hội")?.let { btn ->
-            clickNode(btn)
+        findButtonByText(nodes, "Khép lại lễ hội", minYRatio = 0.4f)?.let { btn ->
+            clickButton(btn)
             if (!HelperPrefs.giveUpMode) {
                 alertUser("Không được sủng ở Hoa khôi T6! Bật Buông xuôi nếu muốn tự tụt HP về 0.")
             }
@@ -318,8 +442,8 @@ class GameAccessibilityService : AccessibilityService() {
 
         // 4. Skip miễn phí cảnh Hoa khôi
         if (HelperPrefs.autoFashionSkip) {
-            findByText(nodes, "Skip", "Bỏ qua cảnh Hoa khôi")?.let {
-                clickNode(it)
+            findButtonByText(nodes, "Skip", "Bỏ qua cảnh Hoa khôi")?.let {
+                clickButton(it)
                 emit("Hoa khôi T6: Skip miễn phí.")
                 return
             }
@@ -327,26 +451,28 @@ class GameAccessibilityService : AccessibilityService() {
 
         // 5. Tự phối đồ Hoa khôi T6
         if (HelperPrefs.autoFashionDress && joined.contains("phối đồ dự hội")) {
-            val enterBtn = findByText(nodes, "Tham gia", exact = true)
+            val enterBtn = findButtonByText(nodes, "Tham gia", exact = true, minYRatio = 0.65f)
             if (enterBtn != null && enterBtn.isEnabled && joined.contains("đủ điều kiện")) {
-                clickNode(enterBtn)
+                clickButton(enterBtn)
                 triedOutfits.clear()
                 emit("Hoa khôi T6: Đủ điều kiện → Tham gia!")
                 return
             }
-            // Thử các nút item chưa thử
+            val h = screenHeight()
             val candidates = nodes.filter { n ->
-                n.isClickable && n.isEnabled && nodeText(n).isNotEmpty() &&
+                val r = boundsOf(n)
+                n.isClickable && n.isEnabled && r.exactCenterY() > h * 0.45f && r.exactCenterY() < h * 0.85f &&
+                    nodeText(n).isNotEmpty() &&
                     !listOf("tham gia", "rút lui", "y phục", "trang sức", "‹", "›").contains(nodeText(n).lowercase())
             }
             val nextItem = candidates.firstOrNull { triedOutfits.add(nodeText(it)) }
             if (nextItem != null) {
-                clickNode(nextItem)
+                clickButton(nextItem)
                 emit("Hoa khôi T6: Thử đồ \"${nodeText(nextItem).take(22)}\"")
                 return
             }
-            val nextPage = findByText(nodes, "›", exact = true)
-            if (nextPage != null && clickNode(nextPage)) {
+            val nextPage = findButtonByText(nodes, "›", exact = true, minYRatio = 0.45f, maxYRatio = 0.9f)
+            if (nextPage != null && clickButton(nextPage)) {
                 emit("Hoa khôi T6: Sang trang tủ đồ...")
                 return
             }
@@ -354,25 +480,32 @@ class GameAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 6. Sự kiện có % ("Thuận lợi XX%") -> chọn cao nhất (hoặc thấp nhất khi Buông xuôi)
+        // 6. Sự kiện có % ("Thuận lợi XX%") -> CHỈ bấm nút thật clickable!
         val pctRegex = Regex("(\\d+)\\s*%")
         val choiceNodes = nodes.mapNotNull { n ->
-            val txt = nodeText(n)
-            val m = pctRegex.find(txt)
-            if (m != null && n.isEnabled) Pair(n, m.groupValues[1].toInt()) else null
-        }
+            val clickable = findClickableAncestor(n) ?: return@mapNotNull null
+            val m = pctRegex.find(combinedText(n)) ?: return@mapNotNull null
+            Pair(clickable, m.groupValues[1].toInt())
+        }.distinctBy { boundsOf(it.first).toShortString() }
+
         if (choiceNodes.isNotEmpty()) {
             val pick = if (HelperPrefs.giveUpMode) choiceNodes.minByOrNull { it.second }!!
             else choiceNodes.maxByOrNull { it.second }!!
-            clickNode(pick.first)
+            clickButton(pick.first)
             emit(if (HelperPrefs.giveUpMode) "💀 Buông xuôi: Chọn ${pick.second}%" else "Sự kiện: Chọn ${pick.second}% cao nhất")
             return
         }
 
-        // 7. Bỏ qua rương đồ / quà / thông báo thường
+        // 7. Bỏ qua rương đồ / quà / thông báo thường (chỉ bấm nút thật)
         if (HelperPrefs.autoSkipChests) {
-            findByText(nodes, "Nhận rương", "Mở rương", "Nhận quà", "Đã nhận", "Tiếp tục", "Đóng", exact = false)?.let {
-                if (clickNode(it)) {
+            findButtonByText(
+                nodes,
+                "Nhận rương", "Mở rương", "Nhận quà", "Đã nhận", "Tiếp tục", "Đóng",
+                exact = false,
+                minYRatio = 0.25f,
+                preferBottom = true
+            )?.let {
+                if (clickButton(it)) {
                     emit("Bỏ qua nhanh: \"${nodeText(it).take(24)}\"")
                     return
                 }
@@ -390,46 +523,42 @@ class GameAccessibilityService : AccessibilityService() {
         }
 
         // 9. Chế độ Buông xuôi hoặc Fast +1 THÁNG -> bỏ qua rèn luyện & Y quan
-        val monthBtn = findByText(nodes, "Qua một tháng", "+1", "THÁNG")
         if (HelperPrefs.giveUpMode || HelperPrefs.fastMonthOnly) {
-            if (monthBtn != null && clickNode(monthBtn)) {
-                emit(if (HelperPrefs.giveUpMode) "💀 Buông xuôi: +1 THÁNG" else "⚡ Bấm thẳng +1 THÁNG")
+            if (clickNextMonth(nodes, if (HelperPrefs.giveUpMode) "💀 Buông xuôi: +1 THÁNG" else "⚡ Bấm thẳng +1 THÁNG")) {
                 return
             }
         }
 
-        // 10. HP < 40 -> Y quan (nếu khóa/hết bạc tự bỏ qua!)
+        // 10. HP < 40 -> bấm NÚT Y quan ở phía dưới (nếu khóa/hết bạc tự bỏ qua!)
         val hp = findStatValue(nodes, "sức khỏe")
         if (hp != null && hp < HelperPrefs.hpThreshold) {
-            val treatBtn = findByText(nodes, "Y quan")
-            if (treatBtn != null && treatBtn.isEnabled && clickNode(treatBtn)) {
+            val treatBtn = findActivityButton(nodes, "Y quan")
+            if (treatBtn != null && clickButton(treatBtn)) {
                 emit("HP $hp < ${HelperPrefs.hpThreshold} → Y quan")
                 return
             } else {
-                emit("Hết bạc / Y quan khóa → tự bỏ qua, rèn tiếp!")
+                emit("Hết bạc / Y quan khóa → bỏ qua, rèn tiếp!")
             }
         }
 
-        // 11. Dàn đều 7 tiêu chí (hoặc 4 chính)
+        // 11. Dàn đều 7 tiêu chí (CHỈ tìm NÚT ở khu rèn phía dưới, KHÔNG bấm nhãn chỉ số!)
         val pool = if (HelperPrefs.balance7Stats) coreStats + extraStats else coreStats
         val candidates = pool.mapNotNull { st ->
-            val btn = findByText(nodes, st.actLabel, exact = true)
-            if (btn != null && btn.isEnabled) {
+            val btn = findActivityButton(nodes, st.actLabel)
+            if (btn != null) {
                 val valNum = findStatValue(nodes, st.label) ?: 999
                 Triple(st, valNum, btn)
             } else null
         }
         if (candidates.isNotEmpty()) {
             val pick = candidates.minByOrNull { it.second }!!
-            if (clickNode(pick.third)) {
+            if (clickButton(pick.third)) {
                 emit("Rèn ${pick.first.actLabel} (${pick.first.label}: ${if (pick.second == 999) "?" else pick.second})")
                 return
             }
         }
 
-        // 12. Hết thể lực / đổi màn -> +1 THÁNG
-        if (monthBtn != null && clickNode(monthBtn)) {
-            emit("Hết thể lực → +1 THÁNG")
-        }
+        // 12. Hết thể lực / đổi màn -> bấm NÚT +1 THÁNG ở thanh đáy (hoặc tâm ghim dự phòng)
+        clickNextMonth(nodes, "Hết thể lực → +1 THÁNG")
     }
 }
