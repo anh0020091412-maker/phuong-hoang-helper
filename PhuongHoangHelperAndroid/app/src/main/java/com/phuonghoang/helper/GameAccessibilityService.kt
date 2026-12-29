@@ -123,7 +123,7 @@ class GameAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         HelperPrefs.load(this)
         instance = this
-        emit("Đã kết nối Trợ năng (v2.4).")
+        emit("Đã kết nối Trợ năng (v2.6).")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -153,7 +153,7 @@ class GameAccessibilityService : AccessibilityService() {
         stuckHits = 0
         autoLearnedMonthX = -1f
         autoLearnedMonthY = -1f
-        emit(if (HelperPrefs.giveUpMode) "💀 Đang Buông xuôi..." else "▶ Đang chạy Auto v2.4...")
+        emit(if (HelperPrefs.giveUpMode) "💀 Đang Buông xuôi..." else "▶ Đang chạy Auto v2.6...")
         handler.removeCallbacks(loopRunnable)
         handler.post(loopRunnable)
     }
@@ -294,8 +294,83 @@ class GameAccessibilityService : AccessibilityService() {
         return r
     }
 
-    private fun screenHeight(): Int = resources.displayMetrics.heightPixels.coerceAtLeast(1)
-    private fun screenWidth(): Int = resources.displayMetrics.widthPixels.coerceAtLeast(1)
+    private fun realScreenSize(): Pair<Int, Int> {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        if (wm != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val b = wm.currentWindowMetrics.bounds
+                if (b.width() > 0 && b.height() > 0) return Pair(b.width(), b.height())
+            } else {
+                val dm = DisplayMetrics()
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay?.getRealMetrics(dm)
+                if (dm.widthPixels > 0 && dm.heightPixels > 0) return Pair(dm.widthPixels, dm.heightPixels)
+            }
+        }
+        return Pair(resources.displayMetrics.widthPixels.coerceAtLeast(1), resources.displayMetrics.heightPixels.coerceAtLeast(1))
+    }
+
+    private fun screenHeight(): Int = realScreenSize().second.coerceAtLeast(1)
+    private fun screenWidth(): Int = realScreenSize().first.coerceAtLeast(1)
+
+    private fun systemBarHeight(name: String): Int {
+        val resId = resources.getIdentifier(name, "dimen", "android")
+        return if (resId > 0) resources.getDimensionPixelSize(resId) else 0
+    }
+
+    /**
+     * Quét toàn bộ cây nút trên màn hình hiện tại + thông số màn hình thật,
+     * rồi copy thẳng vào bộ nhớ tạm (Clipboard) để gửi chẩn đoán lệch tọa độ.
+     */
+    fun dumpScreenNodesToClipboard() {
+        val root = rootInActiveWindow
+        if (root == null) {
+            Toast.makeText(this, "⚠ Không đọc được cửa sổ hiện tại!", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val dm = resources.displayMetrics
+        val (rw, rh) = realScreenSize()
+        val statusH = systemBarHeight("status_bar_height")
+        val navH = systemBarHeight("navigation_bar_height")
+        val rootRect = boundsOf(root)
+        val nodes = collectNodes(root)
+        val sb = StringBuilder()
+        sb.appendLine("=== PHUONG HOANG DUMP v2.6 ===")
+        sb.appendLine("pkg=${root.packageName} | res=${dm.widthPixels}x${dm.heightPixels} | real=${rw}x${rh} | density=${dm.density}")
+        sb.appendLine("statusBar=$statusH | navBar=$navH | rootRect=$rootRect | totalNodes=${nodes.size}")
+        sb.appendLine("monthPin=(${HelperPrefs.monthPinX.toInt()}, ${HelperPrefs.monthPinY.toInt()}) | autoMonth=(${autoLearnedMonthX.toInt()}, ${autoLearnedMonthY.toInt()})")
+        sb.appendLine("--- NODES ---")
+        val filtered = nodes.filter { n ->
+            val r = boundsOf(n)
+            val txt = combinedText(n)
+            r.width() > 0 && r.height() > 0 && (n.isClickable || txt.isNotEmpty() || n.viewIdResourceName != null || n.rangeInfo != null)
+        }.sortedWith(compareBy({ boundsOf(it).top }, { boundsOf(it).left }))
+        for (n in filtered.take(120)) {
+            val r = boundsOf(n)
+            val cls = n.className?.toString()?.substringAfterLast('.') ?: "?"
+            val id = n.viewIdResourceName?.substringAfterLast('/').orEmpty()
+            val txt = nodeText(n).replace('\n', ' ').take(60)
+            val desc = n.contentDescription?.toString()?.replace('\n', ' ')?.take(50).orEmpty()
+            val flags = buildString {
+                if (n.isClickable) append('C')
+                if (n.isEnabled) append('E') else append('D')
+                if (n.isSelected) append('S')
+                if (n.rangeInfo != null) append("R(${n.rangeInfo.min.toInt()}..${n.rangeInfo.max.toInt()})")
+            }
+            sb.append("[$flags] $cls ")
+            if (id.isNotEmpty()) sb.append("#$id ")
+            sb.append("(${r.left},${r.top}-${r.right},${r.bottom}) ")
+            if (txt.isNotEmpty()) sb.append("txt=\"$txt\" ")
+            if (desc.isNotEmpty() && desc != txt) sb.append("desc=\"$desc\"")
+            sb.appendLine()
+        }
+        val text = sb.toString()
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("ph_dump", text))
+        val msg = "🔍 Đã quét ${filtered.size} nút & copy vào Clipboard!"
+        emit(msg)
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+    }
 
     /**
      * Chỉ coi là nút bấm thật nếu bản thân node hoặc cha gần nhất (tối đa 4 cấp) là clickable hoặc class Button.
@@ -331,6 +406,7 @@ class GameAccessibilityService : AccessibilityService() {
     }
 
     private fun tapPoint(x: Float, y: Float, durationMs: Long = 75L): Boolean {
+        OverlayService.onShowTapMarker?.invoke(x, y)
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
@@ -1072,7 +1148,7 @@ class GameAccessibilityService : AccessibilityService() {
             }
         }
         findButtonByText(nodes, "Khép lại lễ hội", minYRatio = 0.4f)?.let { btn ->
-            clickButton(btn, forceGesture = true)
+            clickButton(btn, forceGesture = false)
             if (!HelperPrefs.giveUpMode) {
                 alertUser("Không được sủng ở Hoa khôi T6! Bật Buông xuôi nếu muốn tự tụt HP về 0.")
             }
@@ -1084,15 +1160,15 @@ class GameAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 4. Xác nhận Skip miễn phí Hoa khôi (check nút xác nhận TRƯỚC nút "Skip")
+        // 4. Xác nhận Skip miễn phí Hoa khôi (ưu tiên ACTION_CLICK tránh lệch tọa độ)
         if (HelperPrefs.autoFashionSkip) {
             findButtonByText(nodes, "Bỏ qua miễn phí", exact = true, minYRatio = 0.25f)?.let {
-                clickButton(it, forceGesture = true)
+                clickButton(it, forceGesture = false)
                 emit("Hoa khôi T6: Xác nhận bỏ qua miễn phí.")
                 return
             }
             findButtonByText(nodes, "Skip", exact = false, maxYRatio = 0.35f)?.let {
-                clickButton(it, forceGesture = true)
+                clickButton(it, forceGesture = false)
                 emit("Hoa khôi T6: Bấm Skip miễn phí.")
                 return
             }
@@ -1100,9 +1176,9 @@ class GameAccessibilityService : AccessibilityService() {
 
         // 4b. Lời mời Hoa khôi (fashion-accept), màn khen (fashion-praise), màn xướng danh (fashion-next)
         if (HelperPrefs.autoFashionDress) {
-            findButtonByText(nodes, "Tham gia lễ hội", exact = true, minYRatio = 0.50f)?.let {
+            findButtonByText(nodes, "Tham gia lễ hội", exact = true, minYRatio = 0.45f)?.let {
                 resetDressState()
-                clickButton(it, forceGesture = true)
+                clickButton(it, forceGesture = false)
                 emit("Hoa khôi T6: Vào phối đồ dự hội!")
                 return
             }
@@ -1112,21 +1188,21 @@ class GameAccessibilityService : AccessibilityService() {
                 "Nghe ban thưởng", "Nghe lời hoàng đế", "Tạ ơn · Lui về",
                 "Nghe xướng danh Á khôi", "Xướng tên tiếp",
                 exact = false,
-                minYRatio = 0.60f
+                minYRatio = 0.55f
             )?.let {
-                clickButton(it, forceGesture = true)
+                clickButton(it, forceGesture = false)
                 emit("Hoa khôi T6: \"${subtreeText(it).take(22)}\"")
                 return
             }
         }
 
-        // 5. Tự phối đồ Hoa khôi T6 theo tổ hợp (Y phục × Trang sức) — dùng subtreeText + forceGesture
+        // 5. Tự phối đồ Hoa khôi T6 theo tổ hợp (Y phục × Trang sức) — ưu tiên ACTION_CLICK (không lệch tọa độ!)
         if (HelperPrefs.autoFashionDress && joinedDesc.contains("phối đồ dự hội")) {
             val isFitMet = joinedDesc.contains("✓ đủ điều kiện") ||
                 (joinedDesc.contains("đủ điều kiện") && !joinedDesc.contains("chưa đủ điều kiện"))
-            val enterBtn = findButtonByText(nodes, "Tham gia", exact = true, minYRatio = 0.60f)
+            val enterBtn = findButtonByText(nodes, "Tham gia", exact = true, minYRatio = 0.55f)
             if (isFitMet && enterBtn != null && enterBtn.isEnabled) {
-                clickButton(enterBtn, forceGesture = true)
+                clickButton(enterBtn, forceGesture = false)
                 resetDressState()
                 emit("Hoa khôi T6: ✓ Đủ điều kiện → Tham gia!")
                 return
@@ -1156,10 +1232,10 @@ class GameAccessibilityService : AccessibilityService() {
                 return matches.distinctBy { boundsOf(it).toShortString() }.firstOrNull()
             }
 
-            val robeTab = findShortBtn("Y phục", minY = 0.22f, maxY = 0.80f, maxLen = 18)
-            val hairTab = findShortBtn("Trang sức", minY = 0.22f, maxY = 0.80f, maxLen = 18)
-            val prevPage = findShortBtn("‹", "Trang trước", minY = 0.42f, maxY = 0.96f, maxLen = 22)
-            val nextPage = findShortBtn("›", "Trang sau", minY = 0.42f, maxY = 0.96f, maxLen = 22)
+            val robeTab = findShortBtn("Y phục", minY = 0.20f, maxY = 0.80f, maxLen = 18)
+            val hairTab = findShortBtn("Trang sức", minY = 0.20f, maxY = 0.80f, maxLen = 18)
+            val prevPage = findShortBtn("‹", "Trang trước", minY = 0.40f, maxY = 0.96f, maxLen = 22)
+            val nextPage = findShortBtn("›", "Trang sau", minY = 0.40f, maxY = 0.96f, maxLen = 22)
 
             val pageMatch = Regex("(y\\s*phục|trang\\s*sức)\\s*·\\s*(\\d+)\\s*/\\s*(\\d+)").find(joinedDesc)
             val pageTab = pageMatch?.groupValues?.get(1)?.replace(Regex("\\s+"), " ")
@@ -1173,7 +1249,7 @@ class GameAccessibilityService : AccessibilityService() {
                 (robeTab?.isSelected == true && !onHairPage)
 
             val minItemY = listOfNotNull(robeTab, hairTab).maxOfOrNull { boundsOf(it).bottom.toFloat() }
-                ?.takeIf { it > h * 0.20f && it < h * 0.82f } ?: (h * 0.36f)
+                ?.takeIf { it > h * 0.18f && it < h * 0.82f } ?: (h * 0.34f)
             val maxItemY = listOfNotNull(prevPage, nextPage, enterBtn).minOfOrNull { boundsOf(it).top.toFloat() }
                 ?.takeIf { it > minItemY + 40f } ?: (h * 0.88f)
 
@@ -1185,7 +1261,7 @@ class GameAccessibilityService : AccessibilityService() {
                 if (r.width() < 24 || r.height() < 24) return@mapNotNull null
                 val cy = r.exactCenterY()
                 if (cy < minItemY || cy > maxItemY) return@mapNotNull null
-                if (r.height() > h * 0.30f) return@mapNotNull null
+                if (r.height() > h * 0.28f) return@mapNotNull null
                 val label = subtreeText(target)
                 val low = label.lowercase()
                 if (excluded.contains(low) || low.contains("trang trước") || low.contains("trang sau") || low.contains("tham gia lễ hội")) {
@@ -1209,13 +1285,13 @@ class GameAccessibilityService : AccessibilityService() {
             when (dressMode) {
                 "rewind_robe" -> {
                     if (!onRobePage && robeTab != null) {
-                        clickButton(robeTab, forceGesture = true)
+                        clickButton(robeTab, forceGesture = false)
                         emit("Hoa khôi T6: Về tab Y phục...")
                         return
                     }
                     if (!atFirstPage && prevPage != null && dressPageSteps < 6) {
                         dressPageSteps++
-                        clickButton(prevPage, forceGesture = true)
+                        clickButton(prevPage, forceGesture = false)
                         return
                     }
                     dressPageSteps = 0
@@ -1223,13 +1299,13 @@ class GameAccessibilityService : AccessibilityService() {
                 }
                 "rewind_hair" -> {
                     if (!onHairPage && hairTab != null) {
-                        clickButton(hairTab, forceGesture = true)
+                        clickButton(hairTab, forceGesture = false)
                         emit("Hoa khôi T6: Sang tab Trang sức...")
                         return
                     }
                     if (!atFirstPage && prevPage != null && dressPageSteps < 6) {
                         dressPageSteps++
-                        clickButton(prevPage, forceGesture = true)
+                        clickButton(prevPage, forceGesture = false)
                         return
                     }
                     dressPageSteps = 0
@@ -1240,7 +1316,7 @@ class GameAccessibilityService : AccessibilityService() {
 
             if (dressMode == "pick_robe") {
                 if (!onRobePage && robeTab != null) {
-                    clickButton(robeTab, forceGesture = true)
+                    clickButton(robeTab, forceGesture = false)
                     return
                 }
                 if (dressRobeCount < 12) {
@@ -1250,14 +1326,14 @@ class GameAccessibilityService : AccessibilityService() {
                         triedRobes.add(key)
                         dressRobeCount++
                         dressPageSteps = 0
-                        clickButton(nextRobe, forceGesture = true)
+                        clickButton(nextRobe, forceGesture = false)
                         dressMode = "rewind_hair"
                         emit("Hoa khôi T6: Thử Y phục #$dressRobeCount \"${key.take(18)}\"")
                         return
                     }
                     if (!atLastPage && nextPage != null && dressPageSteps < 6) {
                         dressPageSteps++
-                        clickButton(nextPage, forceGesture = true)
+                        clickButton(nextPage, forceGesture = false)
                         emit("Hoa khôi T6: Sang trang Y phục tiếp...")
                         return
                     }
@@ -1269,7 +1345,7 @@ class GameAccessibilityService : AccessibilityService() {
 
             if (dressMode == "scan_hair") {
                 if (!onHairPage && hairTab != null) {
-                    clickButton(hairTab, forceGesture = true)
+                    clickButton(hairTab, forceGesture = false)
                     return
                 }
                 if (triedHairs.size < 16) {
@@ -1277,31 +1353,43 @@ class GameAccessibilityService : AccessibilityService() {
                     if (nextHair != null) {
                         val key = itemKey(nextHair)
                         triedHairs.add(key)
-                        clickButton(nextHair, forceGesture = true)
+                        clickButton(nextHair, forceGesture = false)
                         emit("Hoa khôi T6: Phối Trang sức \"${key.take(18)}\"")
                         return
                     }
                     if (!atLastPage && nextPage != null && dressPageSteps < 6) {
                         dressPageSteps++
-                        clickButton(nextPage, forceGesture = true)
+                        clickButton(nextPage, forceGesture = false)
                         return
                     }
                 }
                 dressPageSteps = 0
                 dressMode = "rewind_robe"
-                if (robeTab != null) clickButton(robeTab, forceGesture = true)
+                if (robeTab != null) clickButton(robeTab, forceGesture = false)
                 return
             }
             return
         }
 
-        // 6. Sự kiện có % ("Thuận lợi XX%") -> CHỈ bấm nút thật clickable!
-        val pctRegex = Regex("(\\d+)\\s*%")
+        // 6. Sự kiện có % ("Thuận lợi XX%") -> CHỈ bấm nút thật clickable nhỏ gọn (tránh bấm nhầm khung lớn!)
+        val chH = screenHeight()
+        val chW = screenWidth()
+        val pctRegex = Regex("(\\d{1,3})\\s*%")
         val choiceNodes = nodes.mapNotNull { n ->
+            if (!n.isEnabled) return@mapNotNull null
             val clickable = findClickableAncestor(n) ?: return@mapNotNull null
-            val m = pctRegex.find(combinedText(n)) ?: return@mapNotNull null
-            Pair(clickable, m.groupValues[1].toInt())
-        }.distinctBy { boundsOf(it.first).toShortString() }
+            if (!clickable.isEnabled) return@mapNotNull null
+            val r = boundsOf(clickable)
+            if (r.width() < 24 || r.height() < 18) return@mapNotNull null
+            if (r.height() > chH * 0.28f || r.width() > chW * 0.98f) return@mapNotNull null
+            val txt = combinedText(n)
+            val m = pctRegex.find(txt) ?: return@mapNotNull null
+            val pct = m.groupValues[1].toIntOrNull() ?: return@mapNotNull null
+            if (pct > 100) return@mapNotNull null
+            Triple(clickable, pct, r.width().toLong() * r.height().toLong())
+        }
+            .sortedBy { it.third }
+            .distinctBy { boundsOf(it.first).toShortString() }
 
         if (choiceNodes.isNotEmpty()) {
             val pick = if (HelperPrefs.giveUpMode) choiceNodes.minByOrNull { it.second }!!
