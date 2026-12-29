@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Phượng Hoàng Trùng Sinh — Auto Roll T1–T6+ (Đàn / XO / Vẽ / Buông xuôi)
 // @namespace    https://trungsinhgame.com/
-// @version      2.4.1
-// @description  Auto T1–T6+: dàn đều cả 7 tiêu chí, hết bạc tự skip Y quan, tùy chỉnh Năm/Tháng đích, tự vẽ tranh 10/10 đề, tự đánh đàn (Guqin), tự chơi XO (Caro 11x11), bỏ qua rương đồ, báo chuông khi Câu cá; SK chọn % cao nhất (hoặc % thấp nhất ở chế độ Buông xuôi), T6 tự phối đồ Hoa khôi.
+// @version      2.5.0
+// @description  Auto T1–T6+: dàn đều 7 tiêu chí, hết bạc tự skip Y quan, chỉnh Năm/Tháng đích, tự vẽ tranh 10/10 đề, tự đánh đàn (Guqin), tự chơi XO (Caro 11x11), bỏ qua rương/quà/accept-rewards, báo chuông Câu cá / Yêu phi / Bạch nguyệt quang / gặp Hoàng đế, T6 tự phối đồ (cả fashion-accept/praise/skip-confirm), Buông xuôi chọn % thấp nhất.
 // @author       Phuong Hoang Helper
 // @match        https://trungsinhgame.com/*
 // @grant        none
@@ -116,11 +116,14 @@
   }
 
   function readStamina() {
-    const wrap = document.querySelector('.stamina [aria-label]');
+    const wrap = document.querySelector('.quick-stamina[aria-label], .stamina [aria-label]');
     if (wrap) {
       const m = (wrap.getAttribute('aria-label') || '').match(/(\d+)\s*trên\s*(\d+)/i);
       if (m) return { cur: parseInt(m[1], 10), max: parseInt(m[2], 10) };
     }
+    const quickText = document.querySelector('.quick-stamina b, .quick-stamina')?.textContent || '';
+    const mq = quickText.match(/(\d+)\s*\/\s*(\d+)/);
+    if (mq) return { cur: parseInt(mq[1], 10), max: parseInt(mq[2], 10) };
     const filled = document.querySelectorAll('.stamina i.filled').length;
     const total = document.querySelectorAll('.stamina i').length;
     return total > 0 ? { cur: filled, max: total } : null;
@@ -229,12 +232,12 @@
   }
 
   // ===== TỰ CHƠI ĐÁNH ĐÀN (GUQIN) =====
-  function firePointerOnEl(el, type) {
+  function firePointerOnEl(el, type, pointerId = 1) {
     const r = el.getBoundingClientRect();
     const evt = new PointerEvent(type, {
       bubbles: true,
       cancelable: true,
-      pointerId: 1,
+      pointerId,
       pointerType: 'mouse',
       button: 0,
       buttons: type === 'pointerup' ? 0 : 1,
@@ -247,16 +250,39 @@
   function ensureGuqinLoop() {
     if (guqinRaf) return;
     addLog('🎵 Bắt đầu tự đánh đàn (Guqin)...', 'win');
+    let patchedStage = null;
+    let origCap = null;
+    let origRel = null;
+    const restoreStage = () => {
+      if (patchedStage) {
+        if (origCap) patchedStage.setPointerCapture = origCap;
+        if (origRel) patchedStage.releasePointerCapture = origRel;
+        patchedStage = null; origCap = null; origRel = null;
+      }
+    };
     const tick = () => {
       const stage = document.querySelector('.qin-stage');
       if (!stage || !isVisible(stage)) {
+        restoreStage();
         stopGuqinLoop();
         if (running) scheduleNext(350);
         return;
       }
-      // Nếu có nút nhận kết quả
+      if (patchedStage !== stage) {
+        restoreStage();
+        patchedStage = stage;
+        origCap = stage.setPointerCapture;
+        origRel = stage.releasePointerCapture;
+        stage.setPointerCapture = () => {};
+        stage.releasePointerCapture = () => {};
+      }
       const finishBtn = findBtn('guqin-finish');
       if (finishBtn) {
+        for (const heldId of Array.from(guqinHeld)) {
+          firePointerOnEl(stage, 'pointerup', Number(heldId) + 10);
+          guqinHeld.delete(heldId);
+        }
+        restoreStage();
         stopGuqinLoop();
         addLog('🎵 Đánh đàn xong → Nhận kết quả!', 'win');
         finishBtn.click();
@@ -275,19 +301,21 @@
         const isHold = noteEl.classList.contains('hold-note');
         const onBeat = noteEl.classList.contains('on-beat');
         if (onBeat && !guqinTapped.has(id) && !guqinHeld.has(id)) {
+          const pid = Number(id) + 10;
           if (isHold) {
             guqinHeld.add(id);
-            firePointerOnEl(noteEl, 'pointerdown');
+            firePointerOnEl(noteEl, 'pointerdown', pid);
           } else {
             guqinTapped.add(id);
-            firePointerOnEl(noteEl, 'pointerdown');
-            firePointerOnEl(noteEl, 'pointerup');
+            firePointerOnEl(noteEl, 'pointerdown', pid);
+            firePointerOnEl(stage, 'pointerup', pid);
           }
         }
       });
-      // Nhả những nốt hold đã biến mất khỏi màn
+      // Nhả những nốt hold đã hoàn thành / biến mất khỏi màn
       for (const heldId of Array.from(guqinHeld)) {
         if (!activeIds.has(heldId)) {
+          firePointerOnEl(stage, 'pointerup', Number(heldId) + 10);
           guqinHeld.delete(heldId);
         }
       }
@@ -909,10 +937,10 @@
       .log-item.month { color: #93c5fd; }
       .hidden { display: none !important; }
     </style>
-    <button class="fab hidden" id="fab"><span class="dot"></span><span id="fabText">Auto v2.4</span></button>
+    <button class="fab hidden" id="fab"><span class="dot"></span><span id="fabText">Auto v2.5</span></button>
     <div class="panel" id="panel">
       <div class="hd">
-        <strong>Phượng Hoàng · v2.4 Đầy đủ</strong>
+        <strong>Phượng Hoàng · v2.5 Đầy đủ</strong>
         <div style="display:flex;gap:5px;">
           <button class="icon-btn" id="btnCollapse" title="Thu gọn">–</button>
           <button class="icon-btn" id="btnHide" title="Ẩn">×</button>
@@ -967,7 +995,7 @@
     $('fab').classList.toggle('hidden', !cfg.collapsed);
     $('panel').classList.toggle('hidden', cfg.collapsed);
     $('fab').classList.toggle('on', running);
-    $('fabText').textContent = cfg.giveUpMode && running ? '💀 Buông xuôi…' : running ? 'Đang auto…' : 'Auto v2.4';
+    $('fabText').textContent = cfg.giveUpMode && running ? '💀 Buông xuôi…' : running ? 'Đang auto…' : 'Auto v2.5';
 
     const btn = $('btnToggle');
     btn.textContent = running ? '⏸ Tạm dừng' : '▶ Chạy Auto';
