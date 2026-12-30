@@ -82,9 +82,9 @@ class OverlayService : Service() {
     private fun dp(v: Int): Int = (resources.displayMetrics.density * v).toInt()
 
     private fun appVersion(): String = try {
-        packageManager.getPackageInfo(packageName, 0).versionName ?: "2.9.0"
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "2.10.0"
     } catch (_: Exception) {
-        "2.9.0"
+        "2.10.0"
     }
 
     private fun startForegroundNotification() {
