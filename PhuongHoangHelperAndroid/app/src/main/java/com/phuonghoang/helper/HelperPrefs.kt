@@ -15,7 +15,7 @@ object HelperPrefs {
     var targetYear: Int = 1
     var targetMonth: Int = 6
     var hpThreshold: Int = 40
-    var delayMs: Long = 520L
+    var delayMs: Long = 220L
     var balance7Stats: Boolean = true
     var fastMonthOnly: Boolean = false
     var giveUpMode: Boolean = false
@@ -40,7 +40,7 @@ object HelperPrefs {
         targetYear = p.getInt("targetYear", 1)
         targetMonth = p.getInt("targetMonth", 6)
         hpThreshold = p.getInt("hpThreshold", 40)
-        delayMs = p.getLong("delayMs", 520L)
+        delayMs = p.getLong("delayMsV2", 220L).coerceIn(150L, 2000L)
         balance7Stats = p.getBoolean("balance7Stats", true)
         fastMonthOnly = p.getBoolean("fastMonthOnly", false)
         giveUpMode = p.getBoolean("giveUpMode", false)
@@ -64,7 +64,7 @@ object HelperPrefs {
             .putInt("targetYear", targetYear)
             .putInt("targetMonth", targetMonth)
             .putInt("hpThreshold", hpThreshold)
-            .putLong("delayMs", delayMs)
+            .putLong("delayMsV2", delayMs)
             .putBoolean("balance7Stats", balance7Stats)
             .putBoolean("fastMonthOnly", fastMonthOnly)
             .putBoolean("giveUpMode", giveUpMode)
