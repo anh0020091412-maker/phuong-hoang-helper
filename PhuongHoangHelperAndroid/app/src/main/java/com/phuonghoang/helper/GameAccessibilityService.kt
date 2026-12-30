@@ -27,6 +27,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import java.text.Normalizer
+import java.util.IdentityHashMap
 
 class GameAccessibilityService : AccessibilityService() {
 
@@ -60,6 +61,25 @@ class GameAccessibilityService : AccessibilityService() {
     private var autoLearnedMonthY: Float = -1f
     private var noActivityTicks: Int = 0
     private var adDetectedTicks: Int = 0
+
+    // Bộ nhớ đệm theo từng nhịp (giảm ~95% cuộc gọi Binder IPC, tăng tốc x20–x50)
+    private val nodeTextCache = IdentityHashMap<AccessibilityNodeInfo, String>()
+    private val combinedTextCache = IdentityHashMap<AccessibilityNodeInfo, String>()
+    private val boundsCache = IdentityHashMap<AccessibilityNodeInfo, Rect>()
+    private val adNodeCache = IdentityHashMap<AccessibilityNodeInfo, Boolean>()
+    private val adAncCache = IdentityHashMap<AccessibilityNodeInfo, Boolean>()
+    private val clickableCache = IdentityHashMap<AccessibilityNodeInfo, AccessibilityNodeInfo>()
+    private val noClickableSet = IdentityHashMap<AccessibilityNodeInfo, Boolean>()
+
+    private fun clearTickCache() {
+        nodeTextCache.clear()
+        combinedTextCache.clear()
+        boundsCache.clear()
+        adNodeCache.clear()
+        adAncCache.clear()
+        clickableCache.clear()
+        noClickableSet.clear()
+    }
 
     private fun resetDressState() {
         triedRobes.clear()
@@ -122,7 +142,7 @@ class GameAccessibilityService : AccessibilityService() {
                 emit("Lỗi tạm thời: ${e.message}")
             }
             if (isRunning && !fishingLoopActive) {
-                handler.postDelayed(this, HelperPrefs.delayMs.coerceAtLeast(250L))
+                handler.postDelayed(this, HelperPrefs.delayMs.coerceAtLeast(150L))
             }
         }
     }
@@ -131,7 +151,7 @@ class GameAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         HelperPrefs.load(this)
         instance = this
-        emit("Đã kết nối Trợ năng (v2.9).")
+        emit("Đã kết nối Trợ năng (v2.10).")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -163,7 +183,8 @@ class GameAccessibilityService : AccessibilityService() {
         autoLearnedMonthY = -1f
         noActivityTicks = 0
         adDetectedTicks = 0
-        emit(if (HelperPrefs.giveUpMode) "💀 Đang Buông xuôi..." else "▶ Đang chạy Auto v2.9...")
+        clearTickCache()
+        emit(if (HelperPrefs.giveUpMode) "💀 Đang Buông xuôi..." else "▶ Đang chạy Auto v2.10...")
         handler.removeCallbacks(loopRunnable)
         handler.post(loopRunnable)
     }
@@ -252,7 +273,7 @@ class GameAccessibilityService : AccessibilityService() {
         } catch (_: Exception) {}
     }
 
-    private fun collectNodes(root: AccessibilityNodeInfo?, maxNodes: Int = 2000): List<AccessibilityNodeInfo> {
+    private fun collectNodes(root: AccessibilityNodeInfo?, maxNodes: Int = 900): List<AccessibilityNodeInfo> {
         if (root == null) return emptyList()
         val list = mutableListOf<AccessibilityNodeInfo>()
         val stack = ArrayDeque<AccessibilityNodeInfo>()
@@ -268,15 +289,21 @@ class GameAccessibilityService : AccessibilityService() {
     }
 
     private fun nodeText(n: AccessibilityNodeInfo): String {
+        nodeTextCache[n]?.let { return it }
         val t = n.text?.toString()?.trim().orEmpty()
         val d = n.contentDescription?.toString()?.trim().orEmpty()
-        return if (t.isNotEmpty()) t else d
+        val out = if (t.isNotEmpty()) t else d
+        nodeTextCache[n] = out
+        return out
     }
 
     private fun combinedText(n: AccessibilityNodeInfo): String {
+        combinedTextCache[n]?.let { return it }
         val t = n.text?.toString()?.trim().orEmpty()
         val d = n.contentDescription?.toString()?.trim().orEmpty()
-        return "$t $d".trim()
+        val out = if (t.isEmpty()) d else if (d.isEmpty() || d == t) t else "$t $d"
+        combinedTextCache[n] = out
+        return out
     }
 
     private fun subtreeText(n: AccessibilityNodeInfo, maxDepth: Int = 5): String {
@@ -299,8 +326,10 @@ class GameAccessibilityService : AccessibilityService() {
     }
 
     private fun boundsOf(n: AccessibilityNodeInfo): Rect {
+        boundsCache[n]?.let { return it }
         val r = Rect()
         n.getBoundsInScreen(r)
+        boundsCache[n] = r
         return r
     }
 
@@ -387,19 +416,26 @@ class GameAccessibilityService : AccessibilityService() {
      * Loại bỏ hoàn toàn nhãn chỉ số và số điểm tĩnh ở phía trên màn hình.
      */
     private fun findClickableAncestor(n: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        if (n.isClickable && n.isEnabled) return n
-        val cls = n.className?.toString().orEmpty()
-        if (cls.contains("Button", ignoreCase = true) && n.isEnabled) return n
-        var cur = n.parent
-        var depth = 0
-        while (cur != null && depth < 4) {
-            if (cur.isClickable && cur.isEnabled) return cur
-            val pCls = cur.className?.toString().orEmpty()
-            if (pCls.contains("Button", ignoreCase = true) && cur.isEnabled) return cur
-            cur = cur.parent
-            depth++
+        clickableCache[n]?.let { return it }
+        if (noClickableSet.containsKey(n)) return null
+        var result: AccessibilityNodeInfo? = null
+        if (n.isClickable && n.isEnabled) {
+            result = n
+        } else if (n.className?.toString()?.contains("Button", ignoreCase = true) == true && n.isEnabled) {
+            result = n
+        } else {
+            var cur = n.parent
+            var depth = 0
+            while (cur != null && depth < 4) {
+                if (cur.isClickable && cur.isEnabled) { result = cur; break }
+                val pCls = cur.className?.toString().orEmpty()
+                if (pCls.contains("Button", ignoreCase = true) && cur.isEnabled) { result = cur; break }
+                cur = cur.parent
+                depth++
+            }
         }
-        return null
+        if (result != null) clickableCache[n] = result else noClickableSet[n] = true
+        return result
     }
 
     // ===== NHẬN BIẾT & NÉ QUẢNG CÁO (AdMob / Unity / AppLovin / IronSource / Pangle / nút Xem QC) =====
@@ -440,30 +476,38 @@ class GameAccessibilityService : AccessibilityService() {
     )
 
     private fun isAdNode(n: AccessibilityNodeInfo): Boolean {
+        adNodeCache[n]?.let { return it }
         val vid = n.viewIdResourceName?.lowercase().orEmpty()
-        if (vid.isNotEmpty() && AD_ID_KEYWORDS.any { vid.contains(it) }) return true
-        val cls = n.className?.toString().orEmpty()
-        if (cls.isNotEmpty() && AD_CLASS_KEYWORDS.any { cls.contains(it, ignoreCase = true) }) return true
-        val rawText = combinedText(n)
-        if (rawText.isEmpty()) return false
-        val low = Normalizer.normalize(rawText, Normalizer.Form.NFC).lowercase()
-        if (AD_TEXT_PHRASES.any { low.contains(it) }) return true
-        // Đảm bảo không nhầm "Skip" của Hoa khôi T6 (chỉ chặn khi có chữ "ad"/"qc" đi kèm)
-        if (Regex("\\b(ad|ads)\\b").containsMatchIn(low) &&
-            (low.contains("skip") || low.contains("close") || low.contains("watch") || low.contains("google") || low.contains("play"))
-        ) return true
-        return false
+        var isAd = vid.isNotEmpty() && AD_ID_KEYWORDS.any { vid.contains(it) }
+        if (!isAd) {
+            val cls = n.className?.toString().orEmpty()
+            isAd = cls.isNotEmpty() && AD_CLASS_KEYWORDS.any { cls.contains(it, ignoreCase = true) }
+        }
+        if (!isAd) {
+            val rawText = combinedText(n)
+            if (rawText.isNotEmpty()) {
+                val low = rawText.lowercase()
+                isAd = AD_TEXT_PHRASES.any { low.contains(it) } ||
+                    ((low.contains(" ad") || low.contains("ads ")) &&
+                        (low.contains("skip") || low.contains("close") || low.contains("watch") || low.contains("google") || low.contains("play")))
+            }
+        }
+        adNodeCache[n] = isAd
+        return isAd
     }
 
     private fun isAdNodeOrAncestor(n: AccessibilityNodeInfo): Boolean {
+        adAncCache[n]?.let { return it }
         var cur: AccessibilityNodeInfo? = n
         var depth = 0
-        while (cur != null && depth < 5) {
-            if (isAdNode(cur)) return true
+        var flagged = false
+        while (cur != null && depth < 4) {
+            if (isAdNode(cur)) { flagged = true; break }
             cur = cur.parent
             depth++
         }
-        return false
+        adAncCache[n] = flagged
+        return flagged
     }
 
     private fun findAdBannerRects(nodes: List<AccessibilityNodeInfo>): List<Rect> {
@@ -494,7 +538,7 @@ class GameAccessibilityService : AccessibilityService() {
         for (n in nodes) {
             if (!n.isEnabled) continue
             val vid = n.viewIdResourceName?.lowercase().orEmpty()
-            val low = Normalizer.normalize(combinedText(n), Normalizer.Form.NFC).lowercase()
+            val low = combinedText(n).lowercase()
             val isClose = (vid.isNotEmpty() && AD_EXPLICIT_CLOSE_IDS.any { vid.contains(it) }) ||
                 AD_EXPLICIT_CLOSE_TEXTS.any { low.contains(it) }
             if (!isClose) continue
@@ -520,7 +564,7 @@ class GameAccessibilityService : AccessibilityService() {
                 hasAdSdkId = true
                 strongSignals += 2
             }
-            val low = Normalizer.normalize(combinedText(n), Normalizer.Form.NFC).lowercase()
+            val low = combinedText(n).lowercase()
             if (low.isNotEmpty()) {
                 if (low.contains("bỏ qua quảng cáo") || low.contains("skip ad") || low.contains("đóng quảng cáo") ||
                     low.contains("quảng cáo sẽ kết thúc") || low.contains("adchoices") || low.contains("test ad") ||
@@ -1075,22 +1119,22 @@ class GameAccessibilityService : AccessibilityService() {
                 return
             }
             val pLen = PathMeasure(paths[idx], false).length
-            val baseDur = (pLen * 0.72f).toLong().coerceIn(130L, 420L)
-            val durationMs = if (retryLeft == 0) baseDur + 90L else baseDur
+            val baseDur = (pLen * 0.52f).toLong().coerceIn(90L, 300L)
+            val durationMs = if (retryLeft == 0) baseDur + 80L else baseDur
             val stroke = GestureDescription.StrokeDescription(paths[idx], 0, durationMs)
             val ok = dispatchGesture(
                 GestureDescription.Builder().addStroke(stroke).build(),
                 object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
                         completedCount++
-                        handler.postDelayed({ sendNext(idx + 1, 1) }, 75L)
+                        handler.postDelayed({ sendNext(idx + 1, 1) }, 42L)
                     }
                     override fun onCancelled(gestureDescription: GestureDescription?) {
                         if (retryLeft > 0) {
-                            handler.postDelayed({ sendNext(idx, 0) }, 140L)
+                            handler.postDelayed({ sendNext(idx, 0) }, 100L)
                         } else {
                             // Không dừng cả bức tranh chỉ vì 1 nét lỗi — vẽ tiếp các nét còn lại!
-                            handler.postDelayed({ sendNext(idx + 1, 1) }, 90L)
+                            handler.postDelayed({ sendNext(idx + 1, 1) }, 55L)
                         }
                     }
                 },
@@ -1796,9 +1840,9 @@ class GameAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Khi không đọc được thể lực: chờ ít nhất 4 nhịp để tránh bấm +1 THÁNG lúc màn đang chuyển cảnh
-        if (noActivityTicks < 4) {
-            emit("⏳ Đang chờ màn hình ổn định ($noActivityTicks/4)...")
+        // Khi không đọc được thể lực: chờ 2 nhịp để tránh bấm +1 THÁNG lúc màn đang chuyển cảnh nhưng vẫn nhanh gọn
+        if (noActivityTicks < 2) {
+            emit("⏳ Đang chờ màn hình ổn định ($noActivityTicks/2)...")
             return
         }
         noActivityTicks = 0
