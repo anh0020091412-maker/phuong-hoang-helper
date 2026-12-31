@@ -61,6 +61,9 @@ class GameAccessibilityService : AccessibilityService() {
     private var autoLearnedMonthY: Float = -1f
     private var noActivityTicks: Int = 0
     private var adDetectedTicks: Int = 0
+    private var caroLastStoneCount: Int = -1
+    private var caroStuckTicks: Int = 0
+    private var caroLastTapMs: Long = 0L
 
     // Bộ nhớ đệm theo từng nhịp (giảm ~95% cuộc gọi Binder IPC, tăng tốc x20–x50)
     private val nodeTextCache = IdentityHashMap<AccessibilityNodeInfo, String>()
@@ -151,7 +154,7 @@ class GameAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         HelperPrefs.load(this)
         instance = this
-        emit("Đã kết nối Trợ năng (v2.10).")
+        emit("Đã kết nối Trợ năng (v2.11).")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -183,8 +186,11 @@ class GameAccessibilityService : AccessibilityService() {
         autoLearnedMonthY = -1f
         noActivityTicks = 0
         adDetectedTicks = 0
+        caroLastStoneCount = -1
+        caroStuckTicks = 0
+        caroLastTapMs = 0L
         clearTickCache()
-        emit(if (HelperPrefs.giveUpMode) "💀 Đang Buông xuôi..." else "▶ Đang chạy Auto v2.10...")
+        emit(if (HelperPrefs.giveUpMode) "💀 Đang Buông xuôi..." else "▶ Đang chạy Auto v2.11...")
         handler.removeCallbacks(loopRunnable)
         handler.post(loopRunnable)
     }
@@ -1153,6 +1159,7 @@ class GameAccessibilityService : AccessibilityService() {
 
     /**
      * AI Caro 11x11 dùng cây AccessibilityNodeInfo dựa trên nhãn "Hàng X, cột Y".
+     * Theo dõi số quân để chờ Hoàng đế đánh xong và tự chuyển sang chạm tọa độ thật nếu WebView bỏ qua ACTION_CLICK.
      */
     private fun tryPlayCaro(nodes: List<AccessibilityNodeInfo>): Boolean {
         val n = 11
@@ -1166,29 +1173,57 @@ class GameAccessibilityService : AccessibilityService() {
             if (row !in 0 until n || col !in 0 until n) continue
             val idx = row * n + col
             val low = desc.lowercase()
+            val txt = nodeText(node).trim()
             val owner = when {
-                low.contains("quân nàng") -> 1
-                low.contains("quân hoàng đế") -> 2
+                low.contains("quân nàng") || txt == "×" || txt == "X" -> 1
+                low.contains("quân hoàng đế") || txt == "○" || txt == "O" -> 2
                 else -> 0
             }
             val btn = findClickableAncestor(node) ?: node
-            cellMap[idx] = Pair(btn, owner)
+            val prev = cellMap[idx]
+            if (prev == null || (prev.second == 0 && owner != 0) || (!prev.first.isClickable && btn.isClickable)) {
+                cellMap[idx] = Pair(btn, owner)
+            }
         }
-        if (cellMap.size < 80) return false
+        if (cellMap.size < 60) {
+            emit("⭕ Caro: Đang tải bàn cờ (${cellMap.size}/121 ô)...")
+            return false
+        }
+
+        val stoneCount = cellMap.values.count { it.second != 0 }
+        val now = android.os.SystemClock.uptimeMillis()
+        if (stoneCount != caroLastStoneCount) {
+            caroLastStoneCount = stoneCount
+            caroStuckTicks = 0
+        } else {
+            // Nếu mới bấm xong < 450ms -> chờ Hoàng đế phản đòn rồi mới kiểm tra lại
+            if (now - caroLastTapMs < 450L) return true
+            caroStuckTicks++
+        }
+
         val empties = cellMap.filter { it.value.second == 0 && it.value.first.isEnabled }.keys.toList()
         if (empties.isEmpty()) return false
-        if (empties.size == n * n) {
-            val centerBtn = cellMap[5 * n + 5]?.first ?: return false
-            return clickButton(centerBtn)
+
+        val useGesture = caroStuckTicks >= 2
+        val tapDur = if (useGesture) 95L else 75L
+        val bestIdx = if (stoneCount == 0 && cellMap[60]?.second == 0) {
+            60
+        } else {
+            val board = IntArray(n * n)
+            for ((idx, pair) in cellMap) board[idx] = pair.second
+            CaroSolver.pickBestMove(board, empties.toSet())
         }
-
-        val board = IntArray(n * n)
-        for ((idx, pair) in cellMap) board[idx] = pair.second
-
-        val bestIdx = CaroSolver.pickBestMove(board, empties.toSet())
         val target = cellMap[bestIdx]?.first ?: return false
-        emit("⭕ Caro AI: Đánh hàng ${bestIdx / n + 1}, cột ${bestIdx % n + 1}")
-        return clickButton(target, forceGesture = false)
+        caroLastTapMs = now
+        val ok = clickButton(target, forceGesture = useGesture, durationMs = tapDur)
+        if (!ok) {
+            val r = boundsOf(target)
+            if (r.width() > 0 && r.height() > 0) {
+                tapPoint(r.exactCenterX(), r.exactCenterY(), 95L)
+            }
+        }
+        emit("⭕ Caro AI: Hàng ${bestIdx / n + 1}, cột ${bestIdx % n + 1}${if (useGesture) " (chạm lại)" else ""}")
+        return true
     }
 
     private fun shouldForceGesture(sig: String): Boolean =
@@ -1397,21 +1432,30 @@ class GameAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 1c. Caro ngự uyển (XO 11x11)
-        if (joined.contains("caro ngự uyển") || joined.contains("bàn caro 11 hàng 11 cột")) {
-            val endBtn = findButtonByText(nodes, "Tiếp tục", exact = true, minYRatio = 0.72f)
+        // 1c. Caro ngự uyển (XO 11x11) — quét đủ 2500 nút để không cắt mất 121 ô cờ ở cuối cây DOM
+        val isCaroScreen = joinedDesc.contains("caro ngự uyển") ||
+            joinedDesc.contains("bàn caro 11 hàng 11 cột") ||
+            joinedDesc.contains("xin khép ván cờ") ||
+            joinedDesc.contains("quân hoàng đế")
+        if (isCaroScreen) {
+            val caroNodes = collectNodes(root, maxNodes = 2500)
+            val endBtn = findButtonByText(caroNodes, "Tiếp tục", exact = true, minYRatio = 0.65f)
             if (endBtn != null) {
-                clickButton(endBtn, forceGesture = true)
+                caroLastStoneCount = -1
+                caroStuckTicks = 0
+                clickButton(endBtn, forceGesture = false)
                 emit("⭕ Caro xong ván → Tiếp tục!")
-                return
-            }
-            if (HelperPrefs.autoCaro && tryPlayCaro(nodes)) {
                 return
             }
             if (!HelperPrefs.autoCaro) {
                 alertUser("⭕ GẶP CARO NGỰ UYỂN! Mời bạn vào đánh.")
                 return
             }
+            tryPlayCaro(caroNodes)
+            return
+        } else if (caroLastStoneCount != -1) {
+            caroLastStoneCount = -1
+            caroStuckTicks = 0
         }
 
         // 2. Tự vẽ tranh (Đề X/10) — tự chỉnh cọ nhỏ nhất + quét khung canvas thật
