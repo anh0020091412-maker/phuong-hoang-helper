@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Phượng Hoàng Trùng Sinh — Auto Roll T1–T6+ (Đàn / XO / Vẽ / Buông xuôi)
+// @name         Phượng Hoàng Trùng Sinh — SUPER Auto → Hoàng hậu (v3.0)
 // @namespace    https://trungsinhgame.com/
-// @version      2.11.0
-// @description  Auto T1–T6+: dàn đều 7 tiêu chí, hết bạc tự skip Y quan, chỉnh Năm/Tháng đích, tự vẽ tranh 10/10 đề (cọ nhỏ nhất nét 2), tự đánh đàn (Guqin), tự câu cá 5 sao (canh ô vàng 45–55%), tự chơi XO (Caro 11x11 VCF/Fork thắng 100/100 ván đi trước), bỏ qua rương/quà, RÉO TO khi gặp Du hồ / Thị tẩm / Yêu phi / Bạch nguyệt quang / SK đặc biệt, T6 tự phối tổ hợp Y phục × Trang sức, Buông xuôi chọn % thấp nhất.
+// @version      3.0.0
+// @description  Bản SUPER Web v3.0: 1 chạm băng băng lên Hoàng hậu (tự qua mở đầu, tự giải thi Trí nhớ 3 vòng, tự vẽ tranh 10/10 đề, tự đánh đàn Guqin 5 sao, tự câu cá 5 sao, tự thắng Caro/XO 100/100, tự phối đồ Hoa khôi T6, tự nhận chiếu chỉ/đại lễ sắc phong/nhận con nuôi/thăng phẩm, tự né quảng cáo, cân bằng 7 chỉ số).
 // @author       Phuong Hoang Helper
 // @match        https://trungsinhgame.com/*
 // @grant        none
@@ -25,10 +25,13 @@
   const DEFAULT_CFG = {
     targetYear: 1,            // Năm đích (0 = không giới hạn)
     targetMonth: 6,           // Tháng đích (1–12, chỉnh được sau 6 tháng đầu)
-    hpThreshold: 40,          // HP < ngưỡng này ưu tiên Y quan (trừ khi bật Buông xuôi)
-    delayMs: 420,             // Tốc độ giữa các thao tác (ms)
+    hpThreshold: 45,          // HP < ngưỡng này ưu tiên Y quan (trừ khi bật Buông xuôi)
+    delayMs: 260,             // Tốc độ giữa các thao tác (ms)
     fastMonthOnly: false,     // Bật nếu muốn bấm thẳng +1 THÁNG (bỏ qua rèn luyện)
     giveUpMode: false,        // Chế độ Buông xuôi: tắt Y quan + chọn % THẤP NHẤT + spam +1 THÁNG
+    autoEmpress: false,       // SUPER → băng băng lên Hoàng hậu (chỉ dừng khi lên Hoàng hậu!)
+    autoMemory: true,         // Tự giải thi Ghi nhớ ngự vật (3 vòng)
+    autoCoronation: true,     // Tự qua chiếu chỉ sắc phong / đại lễ / nhận con nuôi
     autoPaint: true,          // Tự vẽ tranh 10/10 đề
     autoSubmitPaint: true,    // Vẽ xong tự nộp tranh
     autoGuqin: true,          // Tự chơi Đánh đàn (Guqin)
@@ -45,7 +48,7 @@
     collapsed: false,
   };
 
-  const STORAGE_KEY = 'ph_helper_cfg_v241';
+  const STORAGE_KEY = 'ph_helper_cfg_v300';
   const loadCfg = () => {
     try { return { ...DEFAULT_CFG, ...JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') }; }
     catch { return { ...DEFAULT_CFG }; }
@@ -63,6 +66,8 @@
   let lastMonthKey = '';
   let fashionMissed = false;
   let dressState = { mode: 'pick_robe', triedRobes: new Set(), triedHairs: new Set(), robeCount: 0, pageSteps: 0 };
+  let memoryRoundKey = '';
+  const memoryMap = new Map(); // index -> faceSignature
   let paintingBusy = false;
   let guqinRaf = null;
   let fishRaf = null;
@@ -988,9 +993,266 @@
     return true;
   }
 
+  // ===== Đọc phẩm vị hiện tại để biết đã lên Hoàng hậu chưa =====
+  function readCurrentRank() {
+    const els = document.querySelectorAll('.player-rank, .role-line, .identity, .hero-meta, .profile-heading, header small, header span');
+    for (const el of els) {
+      const t = norm(el.textContent);
+      if (/hoàng hậu|hoàng thái hậu/i.test(t)) return t;
+    }
+    const header = norm(document.querySelector('header, .top-bar')?.textContent || '');
+    const m = header.match(/(Hoàng Thái Hậu|Hoàng hậu|Hoàng Quý Phi|Quý Phi|Phi|Tần|Quý nhân|Thường tại|Đáp ứng|Thải nữ|Ngự nữ|Bảo lâm|Cung nữ)/i);
+    return m ? m[1] : '';
+  }
+
+  // ===== TỰ GIẢI THI TRÍ NHỚ 3 VÒNG (Ghi nhớ ngự vật) =====
+  function handleMemoryExam() {
+    const grid = document.querySelector('.memory-grid');
+    if (!grid || !isVisible(grid)) return false;
+
+    const nextBtn = findBtn('memory-next');
+    if (nextBtn) {
+      memoryMap.clear();
+      memoryRoundKey = '';
+      addLog('🧠 Thi trí nhớ: Qua vòng tiếp theo!', 'win');
+      nextBtn.click();
+      return true;
+    }
+
+    const roundTxt = norm(document.querySelector('[data-memory-round]')?.textContent || '');
+    if (roundTxt && roundTxt !== memoryRoundKey) {
+      memoryRoundKey = roundTxt;
+      memoryMap.clear();
+    }
+
+    const cards = Array.from(grid.querySelectorAll('button.memory-card')).filter((c) => !c.hidden);
+    if (cards.length === 0) return false;
+
+    const getFaceSig = (card) => {
+      const face = card.querySelector('.memory-card-face');
+      if (!face) return '';
+      const bg = getComputedStyle(face).backgroundPosition || '';
+      const st = face.getAttribute('style') || '';
+      const img = face.querySelector('img')?.getAttribute('src') || '';
+      return `${bg}|${st}|${img}|${norm(face.textContent)}`.trim();
+    };
+
+    const isFlipped = (card) => card.classList.contains('flipped') || card.classList.contains('is-flipped') || card.getAttribute('aria-pressed') === 'true';
+    const isMatched = (card) => card.classList.contains('matched') || card.classList.contains('is-matched');
+
+    // Ghi nhớ mọi thẻ đang ngửa
+    cards.forEach((c) => {
+      const idx = c.dataset.index;
+      if (idx == null) return;
+      if (isFlipped(c) || isMatched(c)) {
+        const sig = getFaceSig(c);
+        if (sig && sig !== '|||') memoryMap.set(idx, sig);
+      }
+    });
+
+    // Đang có 2 thẻ ngửa -> chờ game tự xử lý
+    const activeFlipped = cards.filter((c) => isFlipped(c) && !isMatched(c));
+    if (activeFlipped.length >= 2) return true;
+
+    const unmatched = cards.filter((c) => !isMatched(c) && !c.disabled && isVisible(c));
+    if (unmatched.length === 0) return true;
+
+    // Nếu đang có 1 thẻ ngửa -> tìm đúng cặp đã biết trong bộ nhớ
+    if (activeFlipped.length === 1) {
+      const openIdx = activeFlipped[0].dataset.index;
+      const openSig = memoryMap.get(openIdx) || getFaceSig(activeFlipped[0]);
+      if (openSig) {
+        const pair = unmatched.find((c) => c.dataset.index !== openIdx && memoryMap.get(c.dataset.index) === openSig);
+        if (pair) {
+          pair.click();
+          return true;
+        }
+      }
+      const unknown = unmatched.find((c) => c.dataset.index !== openIdx && !memoryMap.has(c.dataset.index));
+      (unknown || unmatched.find((c) => c.dataset.index !== openIdx))?.click();
+      return true;
+    }
+
+    // Chưa ngửa thẻ nào -> ưu tiên cặp đã biết chắc 100%
+    const bySig = new Map();
+    for (const c of unmatched) {
+      const idx = c.dataset.index;
+      const sig = memoryMap.get(idx);
+      if (!sig) continue;
+      if (!bySig.has(sig)) bySig.set(sig, []);
+      bySig.get(sig).push(c);
+    }
+    for (const arr of bySig.values()) {
+      if (arr.length >= 2) {
+        addLog('🧠 Thi trí nhớ: Lật cặp khớp chắc chắn!', 'win');
+        arr[0].click();
+        return true;
+      }
+    }
+
+    // Lật 1 thẻ chưa từng mở
+    const nextUnknown = unmatched.find((c) => !memoryMap.has(c.dataset.index)) || unmatched[0];
+    nextUnknown?.click();
+    return true;
+  }
+
+  // ===== TỰ XỬ LÝ MỞ ĐẦU / SẮC PHONG / ĐẠI LỄ / LÊN HOÀNG HẬU =====
+  function handleSuperEmpressModals() {
+    if (!cfg.autoEmpress && !cfg.autoCoronation) return false;
+
+    // 1. Mở đầu kiếp mới (entry-story / intro)
+    const entryNext = findBtn('entry-story-next');
+    if (entryNext) {
+      addLog('✨ Mở đầu: Bấm tiếp vào cung!', 'win');
+      entryNext.click();
+      return true;
+    }
+    const introBtn = Array.from(document.querySelectorAll('.intro-modal button.primary:not(:disabled), button[data-action="intro-next"]:not(:disabled), button[data-action="start-life"]:not(:disabled)'))
+      .find((b) => isVisible(b) && !isAdElement(b));
+    if (introBtn) {
+      addLog(`✨ Nhận thân phận: "${norm(introBtn.textContent).slice(0, 24)}"`, 'win');
+      introBtn.click();
+      return true;
+    }
+
+    // 2. Đại lễ sắc phong (coronation)
+    const npcSkip = findBtn('npc-coronation-skip');
+    if (npcSkip) {
+      addLog('⏭ Xin vắng mặt lễ phong NPC khác cho nhanh.');
+      npcSkip.click();
+      return true;
+    }
+    const envNone = findBtn('coronation-envelopes', 'none');
+    if (envNone) {
+      addLog('💰 Đại lễ: Chọn Không phát phong bao (tiết kiệm bạc).');
+      envNone.click();
+      return true;
+    }
+    const coroNext = findBtn('coronation-next');
+    if (coroNext) {
+      const txt = norm(coroNext.textContent);
+      addLog(`👑 Đại lễ sắc phong: "${txt.slice(0, 24)}"`, 'win');
+      coroNext.click();
+      return true;
+    }
+
+    // 3. Nếu vô sinh -> tự nhận con nuôi / con đỡ đầu để còn lên Hoàng Thái Hậu!
+    const adoptRoyal = findBtn('adoption-choice', 'royal') || findBtn('adoption-choice', 'godchild');
+    if (adoptRoyal && !cfg.giveUpMode) {
+      addLog('👶 Ân chỉ nhận con: Tự nhận hoàng nhi / con đỡ đầu!', 'win');
+      adoptRoyal.click();
+      return true;
+    }
+
+    // 4. Các lựa chọn cốt truyện thăng phẩm / lập Hoàng hậu (story-choice)
+    const storyBtns = findAllBtns('button[data-action="story-choice"]');
+    if (storyBtns.length > 0 && !cfg.giveUpMode) {
+      const findById = (id) => storyBtns.find((b) => b.dataset.id === id);
+      const findByText = (rx) => storyBtns.find((b) => rx.test(norm(b.textContent)));
+
+      // Đại khảo thăng phẩm -> thi họa ngay!
+      const exam = findById('exam');
+      if (exam && !/chưa đủ/i.test(norm(exam.textContent))) {
+        addLog('🖌 Đại khảo: Vào thi họa để thăng phẩm!', 'win');
+        exam.click();
+        return true;
+      }
+      // Chế độ SUPER -> tự nhận lời đánh đàn / caro để kiếm rương + ân sủng
+      const play = findById('play');
+      if (play && cfg.autoEmpress && (cfg.autoGuqin || cfg.autoCaro)) {
+        addLog(`🎮 Tự nhận lời: "${norm(play.textContent).slice(0, 26)}"`, 'win');
+        play.click();
+        return true;
+      }
+      // Đề xuất lập hậu / nghị bàn / lĩnh chỉ lên Hoàng hậu
+      const accept = findById('accept');
+      if (accept && /đại thần|đại lễ|lĩnh chỉ|lập hậu/i.test(norm(accept.textContent))) {
+        addLog(`👑 Lập hậu: "${norm(accept.textContent).slice(0, 28)}"`, 'win');
+        accept.click();
+        return true;
+      }
+      const reveal = findById('reveal');
+      if (reveal) {
+        addLog('👑 Nghe kết quả nghị bàn lập hậu!', 'win');
+        reveal.click();
+        return true;
+      }
+      const leave = findById('leave');
+      if (leave) {
+        addLog('⏳ Chưa đủ phiếu — lui về chờ dịp lập hậu sau.');
+        leave.click();
+        return true;
+      }
+      // Tranh đoạt phụng vị -> chỉ tranh khi >= 65% cho an toàn!
+      const contest = findById('contest');
+      if (contest) {
+        const m = norm(contest.textContent).match(/(\d+)\s*%/);
+        const odds = m ? parseInt(m[1], 10) : 0;
+        if (odds >= 65) {
+          addLog(`👑 Tranh đoạt phụng vị (${odds}% đủ cao)!`, 'win');
+          contest.click();
+          return true;
+        }
+        const skip = findById('skip');
+        if (skip) {
+          addLog(`🛡 Tỉ lệ tranh ngôi ${odds}% hơi thấp → bỏ qua chờ cao hơn!`, 'warn');
+          skip.click();
+          return true;
+        }
+      }
+      // Chống ám sát trả thù sau khi lên ngôi -> ưu tiên thuê hộ vệ 50 bạc!
+      const guard = findById('guard');
+      if (guard) {
+        addLog('🛡 Báo thù: Thuê hộ vệ (+20% chặn sát thủ)!', 'win');
+        guard.click();
+        return true;
+      }
+      const defend = findById('defend');
+      if (defend) {
+        defend.click();
+        return true;
+      }
+      // Hối lộ thăng chức -> chỉ bấm nếu >= 60%
+      const bribe = findById('bribe');
+      if (bribe) {
+        const m = norm(bribe.textContent).match(/(\d+)\s*%/);
+        const odds = m ? parseInt(m[1], 10) : 0;
+        if (odds >= 60) {
+          addLog(`💰 Hối lộ thăng chức (${odds}%)!`, 'win');
+          bribe.click();
+          return true;
+        }
+        const skip = findById('skip');
+        if (skip) { skip.click(); return true; }
+      }
+      // Ở lại trong cung để leo tiếp lên Hoàng hậu (từ chối bỏ trốn/ban hôn/du ngoạn sớm)
+      if (cfg.autoEmpress) {
+        const stay = findById('stay') || findById('skip') || findByText(/từ chối|ở lại trong cung|hẹn kỳ sau|giữ phẩm vị/i);
+        if (stay) {
+          addLog(`👑 Giữ lộ trình lên Hoàng hậu: "${norm(stay.textContent).slice(0, 26)}"`);
+          stay.click();
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
   // ===== Vòng lặp quyết định chính =====
   function step() {
     if (!running || paintingBusy) return;
+
+    // 0. Nếu đang bật SUPER → Hoàng hậu và ĐÃ LÊN HOÀNG HẬU -> dừng & réo chúc mừng!
+    if (cfg.autoEmpress && !cfg.giveUpMode) {
+      const rank = readCurrentRank();
+      if (/^hoàng hậu$|^hoàng thái hậu$/i.test(rank) || (/chiếu lập hoàng hậu/i.test(document.querySelector('.empress-decree')?.textContent || '') && !findBtn('coronation-next'))) {
+        cfg.autoEmpress = false;
+        saveCfg();
+        stopAndNotify(`👑 CHÚC MỪNG! ĐÃ BĂNG BĂNG LÊN "${rank.toUpperCase() || 'HOÀNG HẬU'}" THÀNH CÔNG!`, 'win', 1040, 8, true);
+        return;
+      }
+    }
 
     // 0a. Sự kiện CÂU CÁ (minigame trên hồ): tự canh ô vàng 45–55% -> 5 sao, hoặc réo báo
     if (document.querySelector('.lake-fishing') || document.querySelector('[data-fish-time]')) {
@@ -1051,8 +1313,16 @@
       }
     }
 
-    // 0e. Réo to khi gặp DU HỒ, THỊ TẨM & các sự kiện đặc biệt (dựa trên DOM modal/article thật, không đọc nhật ký)
-    if (!cfg.giveUpMode && cfg.alertSpecialEvents) {
+    // 0d2. Tự giải thi Ghi nhớ ngự vật (3 vòng) & tự qua mở đầu / đại lễ sắc phong / lập hậu
+    if (cfg.autoMemory && handleMemoryExam()) {
+      return scheduleNext(280);
+    }
+    if (handleSuperEmpressModals()) {
+      return scheduleNext(Math.max(cfg.delayMs, 260));
+    }
+
+    // 0e. Réo to khi gặp DU HỒ, THỊ TẨM & các sự kiện đặc biệt (bỏ qua khi bật SUPER → Hoàng hậu để đi băng băng!)
+    if (!cfg.giveUpMode && !cfg.autoEmpress && cfg.alertSpecialEvents) {
       if (document.querySelector('.lake-trip, .lake-ambush, .lake-dressing, .lake-reward')) {
         stopAndNotify('🔔 SỰ KIỆN DU HỒ! Vào tự chọn / ngắm cảnh / nhận thưởng ngay!', 'win', 920, 6, true);
         return;
@@ -1155,8 +1425,8 @@
       }
     }
 
-    // 6. Tuyến Yêu phi / Hoàng đế triệu kiến -> ĐƯỢC SỦNG! (bỏ qua nếu đang Buông xuôi)
-    if (!cfg.giveUpMode && document.querySelector('.favored-cg, .favored-question, [data-favored-cg], button[data-action="favored-choice"]')) {
+    // 6. Tuyến Yêu phi / Hoàng đế triệu kiến -> ĐƯỢC SỦNG! (bỏ qua nếu đang Buông xuôi hoặc SUPER → Hoàng hậu)
+    if (!cfg.giveUpMode && !cfg.autoEmpress && document.querySelector('.favored-cg, .favored-question, [data-favored-cg], button[data-action="favored-choice"]')) {
       stopAndNotify('🎉 GẶP TUYẾN YÊU PHI! Hãy vào nói chuyện với Hoàng đế!', 'win', 960, 6, true);
       return;
     }
@@ -1201,7 +1471,7 @@
         return;
       }
       // Réo to cho Du hồ / Thị tẩm / Hoàng đế / Bạch nguyệt quang / Sắc phong / Cầu hôn / Bỏ trốn / Buổi hẹn / Sinh nở
-      if (!cfg.giveUpMode && cfg.alertSpecialEvents && (
+      if (!cfg.giveUpMode && !cfg.autoEmpress && cfg.alertSpecialEvents && (
         resumeBtn.classList.contains('imperial-pending') ||
         /du hồ|thị tẩm|lật thẻ bài|mật lệnh|cầu hôn|mật thư|bạch nguyệt quang|yêu phi|đặc tuyển|rèm ngọc|hàng liễu|sắc phong|lập hậu|du ngoạn|hỏa hoạn|linh miêu|huyền thú|khó sinh|tin mừng|hoàng tự|ân chỉ|kim lan|buổi hẹn|thái y bẩm báo/.test(low)
       )) {
@@ -1210,7 +1480,7 @@
       }
       addLog(`Mở sự kiện chờ: "${label.slice(0, 32)}"`);
       resumeBtn.click();
-      return scheduleNext(380);
+      return scheduleNext(300);
     }
 
     // 10. Đọc lịch & chỉ số
@@ -1219,7 +1489,7 @@
     const stamina = readStamina();
     const monthBtn = findMonthBtn();
 
-    // Kiểm tra Năm/Tháng đích (không dừng nếu đang ở chế độ Buông xuôi hoặc targetYear = 0)
+    // Kiểm tra Năm/Tháng đích (không dừng nếu đang ở chế độ Buông xuôi, SUPER → Hoàng hậu, hoặc targetYear = 0)
     if (cal) {
       const mKey = `${cal.year}-${cal.month}`;
       if (mKey !== lastMonthKey) {
@@ -1229,6 +1499,7 @@
     }
     if (
       !cfg.giveUpMode &&
+      !cfg.autoEmpress &&
       cal &&
       cfg.targetYear > 0 &&
       (cal.year > cfg.targetYear || (cal.year === cfg.targetYear && cal.month > cfg.targetMonth))
@@ -1378,6 +1649,13 @@
         background: rgba(37,99,235,0.22); color: #dbeafe;
         font-size: 12px; font-weight: 600; cursor: pointer;
       }
+      .btn-super {
+        width: 100%; padding: 9px 10px; border-radius: 9px; border: 1px solid #fde047;
+        background: linear-gradient(135deg, #b45309, #eab308); color: #1c1008;
+        font-size: 12.6px; font-weight: 800; cursor: pointer;
+        box-shadow: 0 3px 12px rgba(234,179,8,0.28);
+      }
+      .btn-super.active { background: linear-gradient(135deg, #ca8a04, #facc15); box-shadow: 0 0 0 2px rgba(253,224,71,0.7); }
       .btn-giveup {
         width: 100%; padding: 9px 10px; border-radius: 9px; border: 1px solid #f87171;
         background: linear-gradient(135deg, #7f1d1d, #b91c1c); color: #fff;
@@ -1397,10 +1675,10 @@
       .log-item.month { color: #93c5fd; }
       .hidden { display: none !important; }
     </style>
-    <button class="fab hidden" id="fab"><span class="dot"></span><span id="fabText">Auto v2.10</span></button>
+    <button class="fab hidden" id="fab"><span class="dot"></span><span id="fabText">SUPER v3.0</span></button>
     <div class="panel" id="panel">
       <div class="hd">
-        <strong>Phượng Hoàng · v2.10 Đầy đủ</strong>
+        <strong>👑 Phượng Hoàng · SUPER v3.0</strong>
         <div style="display:flex;gap:5px;">
           <button class="icon-btn" id="btnCollapse" title="Thu gọn">–</button>
           <button class="icon-btn" id="btnHide" title="Ẩn">×</button>
@@ -1409,6 +1687,7 @@
       <div class="bd">
         <div class="status-bar" id="statusBar">Mở màn hình chính của game</div>
         <div class="alert" id="alertBox"></div>
+        <button class="btn-super" id="btnSuperHH">👑 SUPER → Băng băng lên Hoàng hậu</button>
         <div class="row">
           <label class="field">Năm đích (0 = tự do)
             <input type="number" id="inTargetYear" min="0" max="50" value="${cfg.targetYear}">
@@ -1422,19 +1701,21 @@
             <input type="number" id="inHp" min="5" max="95" value="${cfg.hpThreshold}">
           </label>
           <label class="field">Tốc độ (ms/bước)
-            <input type="number" id="inDelay" min="200" max="2000" step="40" value="${cfg.delayMs}">
+            <input type="number" id="inDelay" min="180" max="2000" step="20" value="${cfg.delayMs}">
           </label>
         </div>
         <div class="checks">
+          <label><input type="checkbox" id="chkMemory" ${cfg.autoMemory ? 'checked' : ''}> 🧠 Tự giải thi Ghi nhớ ngự vật (3 vòng)</label>
+          <label><input type="checkbox" id="chkCoronation" ${cfg.autoCoronation ? 'checked' : ''}> 👑 Tự qua mở đầu / chiếu chỉ / đại lễ / nhận con nuôi</label>
           <label><input type="checkbox" id="chkExtra" ${cfg.includeExtraStats ? 'checked' : ''}> ⚖️ Dàn đều cả 7 tiêu chí (gồm Công trạng/Uy danh/Ân điển)</label>
           <label><input type="checkbox" id="chkFastMonth" ${cfg.fastMonthOnly ? 'checked' : ''}> ⚡ Bấm thẳng +1 THÁNG (bỏ qua rèn luyện)</label>
           <label><input type="checkbox" id="chkPaint" ${cfg.autoPaint ? 'checked' : ''}> 🖌 Tự vẽ tranh &amp; nộp (10/10 đề)</label>
           <label><input type="checkbox" id="chkGuqin" ${cfg.autoGuqin ? 'checked' : ''}> 🎵 Tự chơi Đánh đàn (Guqin)</label>
           <label><input type="checkbox" id="chkAutoFish" ${cfg.autoFish ? 'checked' : ''}> 🎣 Tự hỗ trợ câu cá 5 sao (ô vàng 45–55%)</label>
-          <label><input type="checkbox" id="chkCaro" ${cfg.autoCaro ? 'checked' : ''}> ❌⭕ Tự chơi XO (Caro 11×11)</label>
+          <label><input type="checkbox" id="chkCaro" ${cfg.autoCaro ? 'checked' : ''}> ❌⭕ Tự chơi XO (Caro 11×11 thắng 100/100)</label>
           <label><input type="checkbox" id="chkChests" ${cfg.autoSkipChests ? 'checked' : ''}> 🎁 Bỏ qua nhanh nhận rương đồ &amp; quà</label>
           <label><input type="checkbox" id="chkFishing" ${cfg.alertFishing ? 'checked' : ''}> 🎣 Tắt tự câu thì réo chuông báo Câu cá</label>
-          <label><input type="checkbox" id="chkSpecialEvents" ${cfg.alertSpecialEvents ? 'checked' : ''}> 🔔 Réo to: Du hồ / Thị tẩm / Yêu phi / Bạch nguyệt quang / SK lớn</label>
+          <label><input type="checkbox" id="chkSpecialEvents" ${cfg.alertSpecialEvents ? 'checked' : ''}> 🔔 Réo to SK lớn (tự tắt khi bật SUPER → Hoàng hậu)</label>
           <label><input type="checkbox" id="chkSkipNoRate" ${cfg.autoSkipNoRate ? 'checked' : ''}> SK không có % thì tự bỏ qua</label>
           <label><input type="checkbox" id="chkDress" ${cfg.autoFashionDress ? 'checked' : ''}> T6 tự phối đồ thi Hoa khôi</label>
           <label><input type="checkbox" id="chkSkipCg" ${cfg.autoFashionSkip ? 'checked' : ''}> Tự bấm Skip Miễn phí cảnh Hoa khôi</label>
@@ -1457,11 +1738,17 @@
     $('fab').classList.toggle('hidden', !cfg.collapsed);
     $('panel').classList.toggle('hidden', cfg.collapsed);
     $('fab').classList.toggle('on', running);
-    $('fabText').textContent = cfg.giveUpMode && running ? '💀 Buông xuôi…' : running ? 'Đang auto…' : 'Auto v2.10';
+    $('fabText').textContent = cfg.autoEmpress && running ? '👑 SUPER → HH…' : cfg.giveUpMode && running ? '💀 Buông xuôi…' : running ? 'Đang auto…' : 'SUPER v3.0';
 
     const btn = $('btnToggle');
     btn.textContent = running ? '⏸ Tạm dừng' : '▶ Chạy Auto';
     btn.classList.toggle('stop', running);
+
+    const sBtn = $('btnSuperHH');
+    sBtn.classList.toggle('active', cfg.autoEmpress && running);
+    sBtn.textContent = cfg.autoEmpress && running
+      ? '👑 ĐANG BĂNG BĂNG LÊN HOÀNG HẬU — Bấm để tắt'
+      : '👑 SUPER → Băng băng lên Hoàng hậu';
 
     const gBtn = $('btnGiveUp');
     gBtn.classList.toggle('active', cfg.giveUpMode);
@@ -1473,16 +1760,17 @@
     const cal = readCalendar();
     const st = readStats();
     const stam = readStamina();
+    const rank = readCurrentRank();
     const onPaint = !!(document.getElementById('drawing') && document.getElementById('reference'));
     $('statusBar').textContent = onPaint
       ? `Đang ở màn vẽ tranh (Đề ${(detectPaintingSubject() ?? -1) + 1 || '?'}/10)`
       : cal
-        ? `Năm ${cal.year} · Tháng ${cal.month} | Thể lực: ${stam ? stam.cur + '/' + stam.max : '?'} | HP: ${st.health ?? '?'}`
-        : 'Đang ở cảnh sự kiện / minigame / hội thoại';
+        ? `Năm ${cal.year} · T${cal.month} | TL: ${stam ? stam.cur + '/' + stam.max : '?'} | HP: ${st.health ?? '?'}${rank ? ' | ' + rank : ''}`
+        : `Đang ở cảnh sự kiện / minigame${rank ? ' (' + rank + ')' : ''}`;
 
     $('logBox').innerHTML = logs.length
       ? logs.map((l) => `<div class="log-item ${l.kind}">[${l.time}] ${l.msg.replace(/</g, '&lt;')}</div>`).join('')
-      : '<div class="log-item">Sẵn sàng: vẽ tranh, đàn, XO, bỏ rương, báo câu cá &amp; chọn % cao/thấp.</div>';
+      : '<div class="log-item">Bấm "👑 SUPER → Băng băng lên Hoàng hậu" để auto trọn gói tới ngôi Hoàng hậu!</div>';
   }
 
   $('btnCollapse').onclick = () => { cfg.collapsed = true; saveCfg(); renderUI(); };
@@ -1491,8 +1779,10 @@
 
   $('inTargetYear').onchange = (e) => { cfg.targetYear = Math.max(0, parseInt(e.target.value, 10) || 0); saveCfg(); };
   $('inTargetMonth').onchange = (e) => { cfg.targetMonth = Math.min(12, Math.max(1, parseInt(e.target.value, 10) || 6)); saveCfg(); };
-  $('inHp').onchange = (e) => { cfg.hpThreshold = Math.min(95, Math.max(5, parseInt(e.target.value, 10) || 40)); saveCfg(); };
-  $('inDelay').onchange = (e) => { cfg.delayMs = Math.max(200, parseInt(e.target.value, 10) || 420); saveCfg(); };
+  $('inHp').onchange = (e) => { cfg.hpThreshold = Math.min(95, Math.max(5, parseInt(e.target.value, 10) || 45)); saveCfg(); };
+  $('inDelay').onchange = (e) => { cfg.delayMs = Math.max(180, parseInt(e.target.value, 10) || 260); saveCfg(); };
+  $('chkMemory').onchange = (e) => { cfg.autoMemory = e.target.checked; saveCfg(); };
+  $('chkCoronation').onchange = (e) => { cfg.autoCoronation = e.target.checked; saveCfg(); };
   $('chkExtra').onchange = (e) => { cfg.includeExtraStats = e.target.checked; saveCfg(); };
   $('chkFastMonth').onchange = (e) => { cfg.fastMonthOnly = e.target.checked; saveCfg(); };
   $('chkPaint').onchange = (e) => { cfg.autoPaint = e.target.checked; saveCfg(); };
@@ -1512,8 +1802,40 @@
     if (!drawPaintingAuto(false)) setAlert('Hiện chưa thấy màn vẽ tranh (#drawing / #reference).', 'warn');
   };
 
+  $('btnSuperHH').onclick = () => {
+    cfg.autoEmpress = !cfg.autoEmpress;
+    if (cfg.autoEmpress) {
+      cfg.giveUpMode = false;
+      cfg.autoMemory = true;
+      cfg.autoCoronation = true;
+      cfg.autoPaint = true;
+      cfg.autoSubmitPaint = true;
+      cfg.autoGuqin = true;
+      cfg.autoFish = true;
+      cfg.autoCaro = true;
+      cfg.autoFashionDress = true;
+      cfg.autoFashionSkip = true;
+      cfg.includeExtraStats = true;
+      cfg.fastMonthOnly = false;
+      saveCfg();
+      stopTitleFlash();
+      fashionMissed = false;
+      running = true;
+      stuckCount = 0;
+      setAlert('👑 Đang chạy SUPER → Hoàng hậu! Tự vẽ, đàn, XO, câu cá, thi trí nhớ, sắc phong & chỉ dừng khi lên Hoàng hậu.', 'win');
+      addLog('👑 Bật chế độ SUPER → Băng băng lên Hoàng hậu!', 'win');
+      step();
+    } else {
+      saveCfg();
+      setAlert('');
+      addLog('Đã tắt chế độ SUPER → Hoàng hậu.');
+      renderUI();
+    }
+  };
+
   $('btnGiveUp').onclick = () => {
     cfg.giveUpMode = !cfg.giveUpMode;
+    if (cfg.giveUpMode) cfg.autoEmpress = false;
     saveCfg();
     stopTitleFlash();
     if (cfg.giveUpMode) {
@@ -1536,7 +1858,7 @@
       fashionMissed = false;
       setAlert('');
       stuckCount = 0;
-      addLog(`Bắt đầu auto (${cfg.giveUpMode ? 'Buông xuôi' : 'Năm ' + cfg.targetYear + ' · T' + cfg.targetMonth}).`);
+      addLog(`Bắt đầu auto (${cfg.autoEmpress ? 'SUPER → Hoàng hậu' : cfg.giveUpMode ? 'Buông xuôi' : 'Năm ' + cfg.targetYear + ' · T' + cfg.targetMonth}).`);
       step();
     } else {
       stopGuqinLoop();
